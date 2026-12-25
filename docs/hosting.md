@@ -56,7 +56,7 @@ A client identity costs nothing to create, so limits on identities do not stop a
 `--sandbox auto` picks bubblewrap, then Docker, then Podman.
 
 - **bubblewrap**: no network, no access to your home directory, a seccomp filter, and CPU, memory and process limits through systemd user scopes. Jobs use the programs installed on your machine.
-- **Docker or Podman**: jobs run in images you name with `--python-image`, `--batch-image`, `--blender-image` and `--allow-image`. Images are never pulled for a client. This backend has not yet run a job; treat it as untested.
+- **Docker or Podman**: jobs run in images you name with `--python-image`, `--batch-image`, `--blender-image` and `--allow-image`. Images are never pulled for a client. CI runs CPU jobs through Docker; Podman and GPUs in containers are untested.
 
 Read [SECURITY.md](../SECURITY.md) before accepting strangers' code.
 

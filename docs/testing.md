@@ -6,7 +6,7 @@ As of 25 December 2026, on Linux x86_64 (16 threads) unless stated. Everything h
 
 `cargo test --workspace` covers signing, money, pricing, the sandbox, discovery across several nodes (including losing both bootstrap nodes and reaching a relay-only host), rejection of forged and expired advertisements, and each payment adapter against its development chain. One test, against the public Solana devnet, is skipped: the faucet refused requests.
 
-CI runs less than this. It has no Bitcoin, Litecoin, Solana or Monero binaries, so it tests only the mock chain, ETH and an ERC-20 token, and skips the Blender and inference scenarios. The other chains and those two scenarios were run by hand.
+CI runs less than this. It has no Bitcoin, Litecoin, Solana or Monero binaries, so for payments it tests only the mock chain, ETH and an ERC-20 token, and it skips the Blender and inference scenarios. The other chains and those two scenarios were run by hand.
 
 ## End to end (`scripts/e2e.py`)
 
@@ -20,6 +20,10 @@ A bootstrap node, a mock chain, several hosts and clients as separate processes.
 | Money | Paid amount matches received; cancel pays only for time used; budget refusal; fiat conversion; fixed-price session paid in full |
 | Failure | Host drops a job and another takes it; client killed and reattached; host killed and restarted, deposit returned |
 | Isolation | A job could not see the host's keystore, home directory, Docker socket, network or passphrase |
+
+## Docker sandbox (`scripts/e2e_container.py`)
+
+Runs in CI. Five checks passed: a paid Python job; a batch job with input files; a container running as an ordinary user with no capabilities, no network, a read-only root and a memory limit; refusal of an image the host does not allow; and removal of the container on cancel. CPU only.
 
 ## Payments on development chains (`scripts/e2e_chains.py`)
 
@@ -45,11 +49,11 @@ The machine was busy with other work (about 9 GB of 122 GB free, swap full), so 
 - Peak client memory: 36 MB. No GPU was used.
 - Afterwards no `fract` process or file remained, and memory and swap use were unchanged.
 
-Jobs have **not** been executed on the Spark. Bubblewrap is blocked there by AppArmor, and the container backend was not run.
+Jobs have **not** been executed on the Spark. Bubblewrap is blocked there by AppArmor, and containers were not run on that machine.
 
 ## Not tested
 
-Docker or Podman execution; NAT traversal between real networks; public testnets; OpenAI-compatible servers; GPU rendering or inference; power limits and temperature suspension on real hardware; large files; many simultaneous clients.
+Podman; GPUs in containers; NAT traversal between real networks; public testnets; OpenAI-compatible servers; GPU rendering or inference; power limits and temperature suspension on real hardware; large files; many simultaneous clients.
 
 ## Security review
 

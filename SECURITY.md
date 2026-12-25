@@ -22,7 +22,7 @@ Every peer, workload and host is untrusted. A host runs code it did not write; a
 - **A sandbox is not a virtual machine.** A kernel or driver vulnerability can let a job out. GPU jobs reach the NVIDIA kernel driver directly. For hostile code, run the host in a VM or on a machine used for nothing else.
 - **Without systemd user scopes**, bubblewrap cannot limit CPU or memory. The host warns at start.
 - **GPU memory is not wiped** by FRACT between jobs.
-- **Docker** access is equivalent to root on many systems. The container backend has not been exercised.
+- **Docker** access is equivalent to root on many systems, and the host process has it. Podman has not been exercised.
 - **Identities are free.** Allow and block lists and reputation do not stop someone who makes new keys. Unpaid reservations are limited per identity, so many identities can still occupy a public host's slots.
 - **Clients can waste a host's time** within the payment window before the host pauses the job.
 

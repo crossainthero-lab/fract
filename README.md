@@ -112,11 +112,12 @@ Escrow and prepaid are not equally safe. [docs/payments.md](docs/payments.md) se
 - Discovery without a central server: Kademlia, gossip, local network, cached peers
 - Signed quotes, metered and fixed prices, discounts, schedules, fiat pricing from several rate sources
 - Python, batch, Blender and Ollama jobs in a bubblewrap sandbox; frames split across hosts
+- Python, batch and container jobs in Docker, on CPU
 - Payment, cancellation, refunds, and recovery after a client or host restarts
 - Private hosts, allow and block lists, manual approval
 
 **Written but not proven**
-- Docker and Podman sandbox: it has never executed a job
+- Podman, and GPU jobs in any container
 - Relaying and hole punching: tested on one machine, not across real NATs
 - Public testnets (sepolia, signet, devnet, stagenet): no transaction has been sent on any of them
 - OpenAI-compatible inference servers
