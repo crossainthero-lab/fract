@@ -130,6 +130,14 @@ impl Job {
             .or_else(|| vouchers.iter().max_by_key(|v| v.cumulative))
     }
 
+    /// Rented GPUs with a device behind them; simulated test GPUs have none.
+    pub fn real_gpus(&self) -> Vec<u32> {
+        if self.quote.gpu_models.iter().any(|m| m.starts_with("Simulated ")) {
+            return Vec::new();
+        }
+        self.quote.gpu_indices.clone()
+    }
+
     pub fn status(&self) -> JobStatus {
         JobStatus {
             job: self.id.clone(),

@@ -139,6 +139,8 @@ Options:
           Image for batch jobs (container sandbox)
       --blender-image <BLENDER_IMAGE>
           Image for renders (container sandbox)
+      --blender-path <BLENDER_PATH>
+          Blender to render with, e.g. an official build with GPU support
       --model <MODEL>
           Inference models clients may use (repeatable)
       --ollama-url <OLLAMA_URL>

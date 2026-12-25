@@ -40,6 +40,8 @@ pub struct HostConfig {
     pub clients: Access,
     pub images: ImagesConfig,
     pub inference: InferenceConfig,
+    /// Blender to render with, if not the one on PATH. Ignored by container sandboxes.
+    pub blender_path: Option<String>,
     pub safety: Safety,
     pub pricing: OfferPricing,
     /// Price for jobs that rent no GPU. Unset means GPU jobs only.
@@ -216,6 +218,7 @@ impl Default for HostConfig {
             clients: Access::default(),
             images: ImagesConfig::default(),
             inference: InferenceConfig::default(),
+            blender_path: None,
             safety: Safety { max_temperature_c: Some(85), ..Default::default() },
             pricing: OfferPricing { hourly: Some("1.00".into()), ..Default::default() },
             cpu_pricing: None,

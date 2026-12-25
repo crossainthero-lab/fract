@@ -111,6 +111,9 @@ pub struct ConfigureArgs {
     /// Image for renders (container sandbox)
     #[arg(long)]
     blender_image: Option<String>,
+    /// Blender to render with, e.g. an official build with GPU support
+    #[arg(long)]
+    blender_path: Option<String>,
     /// Inference models clients may use (repeatable).
     #[arg(long)]
     model: Vec<String>,
@@ -412,6 +415,10 @@ fn apply(cfg: &mut HostConfig, a: ConfigureArgs) -> Result<()> {
     opt!(a.python_image => cfg.images.python);
     opt!(a.batch_image => cfg.images.batch);
     opt!(a.blender_image => cfg.images.blender);
+    if let Some(p) = a.blender_path {
+        let p = std::fs::canonicalize(&p).with_context(|| format!("no Blender at {p}"))?;
+        cfg.blender_path = Some(p.to_string_lossy().into_owned());
+    }
     if !a.model.is_empty() {
         cfg.inference.models = a.model;
         if cfg.inference.ollama_url.is_none() && cfg.inference.openai_url.is_none() {
@@ -844,7 +851,8 @@ pub async fn run(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
         HostCmd::Start { detach } => start(ctx, detach).await?,
         HostCmd::Stop => {
             control(json!({"cmd": "stop"})).await?;
-            for _ in 0..150 {
+            // A host with jobs stays up for a few seconds to tell their clients.
+            for _ in 0..300 {
                 if control(json!({"cmd": "status"})).await.is_err() {
                     println!("Host stopped.");
                     return Ok(());

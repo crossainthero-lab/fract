@@ -82,10 +82,14 @@ async fn launch(host: &Host, job: &Job) -> Result<Work> {
         let (engine, model) = (*engine, model.clone());
         let prompt = prompt.clone().context("no prompt given")?;
         let max = max_tokens.unwrap_or(512).min(4096);
+        let gpu = !job.real_gpus().is_empty();
         let out = host.dirs.work(&job.id).join("out");
         let log = host.dirs.log(&job.id);
         return Ok(Work::Prompt(tokio::spawn(async move {
             let reply = fract_exec::inference::generate(engine, &url, &model, &prompt, max).await?;
+            if gpu && fract_exec::inference::on_cpu(engine, &url, &model).await {
+                anyhow::bail!("the model ran on the CPU, not the rented GPU");
+            }
             tokio::fs::create_dir_all(&out).await?;
             tokio::fs::write(out.join("response.txt"), &reply.text).await?;
             tokio::fs::write(
@@ -101,7 +105,7 @@ async fn launch(host: &Host, job: &Job) -> Result<Work> {
         &job.inputs,
         &host.backend,
         &images(&cfg),
-        !job.quote.gpu_indices.is_empty(),
+        !job.real_gpus().is_empty(),
     )?;
     let spec = SandboxSpec {
         id: job.id.clone(),
@@ -109,14 +113,7 @@ async fn launch(host: &Host, job: &Job) -> Result<Work> {
         argv: plan.argv,
         image: plan.image,
         env: vec![],
-        // Simulated test GPUs have no device to pass through.
-        gpu_indices: job
-            .quote
-            .gpu_indices
-            .iter()
-            .copied()
-            .filter(|_| !job.quote.gpu_models.iter().any(|m| m.starts_with("Simulated ")))
-            .collect(),
+        gpu_indices: job.real_gpus(),
         network: job.quote.resources.network,
         mem_mb: job.quote.resources.ram_mb,
         cpu_cores: job.quote.resources.cpu_cores,
@@ -200,12 +197,20 @@ async fn run_job(host: Arc<Host>, id: String, mut stop: watch::Receiver<Option<S
                 break Outcome { state: JobState::Cancelled("by the host".into()), waived: true }
             }
             Some(Stop::Finished) => break outcome(JobState::Succeeded),
+            Some(Stop::NoGpu) => break host_fault("the model ran on the CPU, not the rented GPU"),
             None => {}
         }
 
         match &mut work {
             Work::Process(p) => match p.try_wait().await {
                 Ok(Some(s)) if s.success() => break outcome(JobState::Succeeded),
+                Ok(Some(s))
+                    if s.code() == Some(fract_exec::workload::NO_GPU_EXIT)
+                        && matches!(job.workload, Workload::Blender { .. })
+                        && !job.real_gpus().is_empty() =>
+                {
+                    break host_fault("the render could not use the rented GPU")
+                }
                 Ok(Some(s)) => break outcome(JobState::Failed(format!("the workload exited with {s}"))),
                 Ok(None) => {}
                 Err(e) => break host_fault(e),
@@ -329,6 +334,7 @@ async fn finalize(host: &Host, id: &str, work: Option<Work>, mut end: Outcome) {
             }
         }
     }
+    unload_model(host, &job).await;
     // Advertise the freed slot at once.
     host.changed.notify_one();
     let mut st = host.lock();
@@ -342,6 +348,24 @@ async fn finalize(host: &Host, id: &str, work: Option<Work>, mut end: Outcome) {
         j.set_state(end.state);
         if let Err(e) = host.dirs.save(j) {
             tracing::error!("cannot save job {id}: {e}");
+        }
+    }
+}
+
+/// Give the GPU memory back as soon as a job is done with a model, unless
+/// another job still wants it.
+async fn unload_model(host: &Host, job: &Job) {
+    let Workload::Inference { engine: InferenceEngine::Ollama, model, .. } = &job.workload else { return };
+    let cfg = host.config();
+    let Some(url) = &cfg.inference.ollama_url else { return };
+    let wanted = host.lock().jobs.values().any(|j| {
+        j.id != job.id
+            && !j.state.is_terminal()
+            && matches!(&j.workload, Workload::Inference { model: m, .. } if m == model)
+    });
+    if !wanted {
+        if let Err(e) = fract_exec::inference::unload(url, model).await {
+            tracing::warn!("could not unload {model}: {e:#}");
         }
     }
 }

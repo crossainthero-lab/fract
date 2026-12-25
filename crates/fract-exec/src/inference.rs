@@ -50,3 +50,45 @@ pub async fn generate(
         },
     })
 }
+
+/// Whether Ollama reports the loaded model as using no video memory at all.
+/// Other servers cannot be asked, so they are never reported.
+pub async fn on_cpu(engine: InferenceEngine, base_url: &str, model: &str) -> bool {
+    if engine != InferenceEngine::Ollama {
+        return false;
+    }
+    let url = format!("{}/api/ps", base_url.trim_end_matches('/'));
+    let Ok(client) = client() else { return false };
+    let Ok(r) = client.get(url).send().await else { return false };
+    let Ok(v) = r.json::<Value>().await else { return false };
+    video_memory(&v, model) == Some(0)
+}
+
+/// `size_vram` of a model in an `/api/ps` reply, if it is listed.
+fn video_memory(ps: &Value, model: &str) -> Option<u64> {
+    let tagged = format!("{model}:latest");
+    ps["models"].as_array()?.iter().find(|m| m["name"].as_str().is_some_and(|n| n == model || n == tagged))?
+        ["size_vram"]
+        .as_u64()
+}
+
+/// Ask Ollama to drop a model from memory now.
+pub async fn unload(base_url: &str, model: &str) -> Result<()> {
+    let url = format!("{}/api/generate", base_url.trim_end_matches('/'));
+    let r = client()?.post(url).json(&json!({"model":model,"keep_alive":0})).send().await?;
+    ensure!(r.status().is_success(), "inference server returned {}", r.status());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_video_memory_of_the_named_model() {
+        let ps = json!({"models":[{"name":"tiny:latest","size_vram":0},{"name":"big:7b","size_vram":42}]});
+        assert_eq!(video_memory(&ps, "tiny"), Some(0));
+        assert_eq!(video_memory(&ps, "big:7b"), Some(42));
+        assert_eq!(video_memory(&ps, "absent"), None);
+    }
+}

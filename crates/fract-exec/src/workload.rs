@@ -9,11 +9,17 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Default)]
 pub struct Images {
     pub blender: Option<String>,
+    /// Blender binary to use outside containers, instead of the one on PATH.
+    pub blender_program: Option<PathBuf>,
     pub python: Option<String>,
     pub batch: Option<String>,
     /// Images clients may name for `container` jobs.
     pub allowed: Vec<String>,
 }
+
+/// Exit status of a render that was sold a GPU and could not use it. Client
+/// code cannot run inside a render, so only our setup script produces it.
+pub const NO_GPU_EXIT: i32 = 88;
 
 #[derive(Debug, Clone)]
 pub struct Plan {
@@ -31,12 +37,46 @@ fn on_path(program: &str) -> Option<PathBuf> {
         .and_then(|p| std::fs::canonicalize(p).ok())
 }
 
+fn blender_program(images: &Images) -> Option<PathBuf> {
+    match &images.blender_program {
+        Some(p) => std::fs::canonicalize(p).ok().filter(|p| p.is_file()),
+        None => on_path("blender"),
+    }
+}
+
+/// Picks a Cycles GPU, or for the other engines checks which renderer drew the
+/// frame. Either way a render never quietly falls back to the CPU.
+const USE_GPU: &str = "
+def fract_no_gpu(why):
+ import os
+ print('FRACT: refusing to render on the CPU:', why, flush=True)
+ os._exit(88)
+if s.render.engine=='CYCLES':
+ p=bpy.context.preferences.addons['cycles'].preferences
+ for t in ('OPTIX','CUDA'):
+  try:
+   p.compute_device_type=t; p.get_devices()
+  except TypeError: continue
+  d=[x for x in p.devices if x.type==t]
+  if d:
+   for x in p.devices: x.use = x.type==t
+   s.cycles.device='GPU'; print('FRACT: rendering on',t,[x.name for x in d],flush=True); break
+ else: fract_no_gpu('Cycles found no usable device')
+else:
+ def fract_check(*_):
+  import gpu
+  r=gpu.platform.renderer_get()
+  if 'NVIDIA' not in gpu.platform.vendor_get(): fract_no_gpu('the renderer is '+r)
+  print('FRACT: rendering on',r,flush=True)
+ bpy.app.handlers.render_post.append(fract_check)
+";
+
 /// Workload kinds this machine can actually run with the given backend.
 pub fn supported(backend: &crate::Backend, images: &Images) -> Vec<WorkloadKind> {
     let mut v = Vec::new();
     match backend {
         crate::Backend::Bubblewrap { .. } => {
-            if on_path("blender").is_some() {
+            if blender_program(images).is_some() {
                 v.push(WorkloadKind::Blender);
             }
             if on_path("python3").is_some_and(|p| p.starts_with("/usr")) {
@@ -90,9 +130,7 @@ fn blender_setup(samples: Option<u32>, resolution_pct: Option<u32>, engine: Opti
         s.push_str(&format!("s.render.engine=='CYCLES' and setattr(s.cycles,'samples',{n})\n"));
     }
     if gpu {
-        s.push_str(
-            "if s.render.engine=='CYCLES':\n p=bpy.context.preferences.addons['cycles'].preferences\n for t in ('OPTIX','CUDA'):\n  try:\n   p.compute_device_type=t; p.get_devices()\n  except TypeError: continue\n  d=[x for x in p.devices if x.type==t]\n  if d:\n   for x in p.devices: x.use = x.type==t\n   s.cycles.device='GPU'; print('FRACT: rendering on',t,[x.name for x in d]); break\n",
-        );
+        s.push_str(USE_GPU);
     }
     Ok(s)
 }
@@ -106,11 +144,11 @@ pub fn plan(
 ) -> Result<Plan> {
     let oci = matches!(backend, crate::Backend::Oci { .. });
     let mut read_only = Vec::new();
-    let mut program = |name: &str| -> Result<String> {
+    let mut program = |name: &str, found: Option<PathBuf>| -> Result<String> {
         if oci {
             return Ok(name.to_string());
         }
-        let p = on_path(name).with_context(|| format!("{name} is not installed on this host"))?;
+        let p = found.with_context(|| format!("{name} is not installed on this host"))?;
         if !p.starts_with("/usr") {
             // An application unpacked elsewhere: expose its directory, read-only.
             let dir = p.parent().context("program has no directory")?;
@@ -134,7 +172,7 @@ pub fn plan(
             ensure!(!frames.is_empty() && frames.len() <= 10_000, "give between 1 and 10000 frames");
             let list = frames.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
             let argv = vec![
-                program("blender")?,
+                program("blender", blender_program(images))?,
                 "--background".into(),
                 "--factory-startup".into(),
                 "--disable-autoexec".into(),
@@ -154,7 +192,7 @@ pub fn plan(
         }
         Workload::Python { script, args } => {
             let script = input(script, inputs)?;
-            let mut argv = vec![program("python3")?, "-u".into(), format!("/job/{script}")];
+            let mut argv = vec![program("python3", on_path("python3"))?, "-u".into(), format!("/job/{script}")];
             argv.extend(args.clone());
             (argv, image(&images.python, "Python")?)
         }
@@ -229,6 +267,14 @@ mod tests {
         let w = |i: &str| Workload::Container { image: i.into(), command: vec!["true".into()] };
         assert!(plan(&w("alpine:3"), &[], &b, &images, false).is_ok());
         assert!(plan(&w("evil:latest"), &[], &b, &images, false).is_err());
+    }
+
+    #[test]
+    fn a_rented_gpu_is_required_not_preferred() {
+        let gpu = blender_setup(None, None, Some("cycles"), true).unwrap();
+        assert!(gpu.contains("fract_no_gpu('Cycles found no usable device')"), "{gpu}");
+        assert!(gpu.contains(&format!("os._exit({NO_GPU_EXIT})")), "{gpu}");
+        assert!(!blender_setup(None, None, None, false).unwrap().contains("fract_no_gpu"));
     }
 
     #[test]

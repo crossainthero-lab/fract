@@ -10,6 +10,7 @@ cargo clippy --workspace --all-targets -- -D warnings -A clippy::large_enum_vari
 python3 scripts/e2e.py          # needs bubblewrap; Blender and Ollama parts are optional
 python3 scripts/e2e_chains.py   # needs development chain binaries; missing ones are skipped
 python3 scripts/e2e_container.py  # needs Docker or Podman, with alpine:3.22 and python:3.13-alpine pulled
+python3 scripts/e2e_gpu.py        # needs an NVIDIA GPU; see --help
 ```
 
 The chain tests look for anvil, bitcoind, litecoind, solana-test-validator and Monero under `~/.cache/fract-devtools` (set `FRACT_DEVTOOLS` to move it).

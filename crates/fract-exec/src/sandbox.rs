@@ -281,6 +281,11 @@ fn bwrap_command(spec: &SandboxSpec, cgroups: bool, seccomp: i32) -> Command {
             let p = format!("/dev/{n}");
             cmd.args(["--dev-bind-try", &p, &p]);
         }
+        // Without this, graphics work can end up on Mesa's software renderer.
+        let egl = "/usr/share/glvnd/egl_vendor.d/10_nvidia.json";
+        if std::path::Path::new(egl).is_file() {
+            cmd.args(["--setenv", "__EGL_VENDOR_LIBRARY_FILENAMES", egl]);
+        }
     }
     cmd.arg("--bind").arg(&spec.work).arg("/job");
     cmd.args(["--chdir", "/job"]);
@@ -310,7 +315,7 @@ fn oci_command(bin: &str, name: &str, image: &str, spec: &SandboxSpec) -> Comman
     // SAFETY: getuid/getgid cannot fail.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     let mut c = Command::new(bin);
-    c.args(["run", "--rm", "--name", name, "--pull", "never", "--read-only", "--cap-drop", "ALL"])
+    c.args(["run", "--rm", "--name", name, "--pull", "never", "--cap-drop", "ALL"])
         .args(["--security-opt", "no-new-privileges", "--tmpfs", "/tmp:rw,nosuid,size=512m"])
         .args(["--network", if spec.network { "bridge" } else { "none" }])
         .args(["--memory", &format!("{}m", spec.mem_mb), "--memory-swap", &format!("{}m", spec.mem_mb)])
@@ -320,7 +325,13 @@ fn oci_command(bin: &str, name: &str, image: &str, spec: &SandboxSpec) -> Comman
     if bin == "podman" {
         c.arg("--userns=keep-id");
     }
-    if !spec.gpu_indices.is_empty() {
+    if spec.gpu_indices.is_empty() {
+        c.arg("--read-only");
+    } else {
+        // NVIDIA's container hooks add driver links and rebuild the library
+        // cache at start, so the root cannot be read-only. The job runs as an
+        // ordinary user and cannot write root's files; cap the shared scratch.
+        c.args(["--tmpfs", "/var/tmp:rw,nosuid,size=512m", "--tmpfs", "/run:rw,nosuid,size=64m"]);
         if bin == "podman" {
             for i in &spec.gpu_indices {
                 c.args(["--device", &format!("nvidia.com/gpu={i}")]);
@@ -362,6 +373,39 @@ fn process_tree(root: u32) -> Vec<u32> {
         i += 1;
     }
     tree
+}
+
+impl Backend {
+    /// Start a container with the given GPUs exactly as a job would be started,
+    /// so a broken passthrough is found before anyone is charged for it.
+    pub async fn check_container_gpu(&self, image: &str, gpus: Vec<u32>, scratch: &std::path::Path) -> Result<()> {
+        let Backend::Oci { bin } = self else { return Ok(()) };
+        std::fs::create_dir_all(scratch)?;
+        let spec = SandboxSpec {
+            id: "gpu-check".into(),
+            work: scratch.to_path_buf(),
+            argv: vec!["true".into()],
+            image: Some(image.to_string()),
+            env: vec![],
+            gpu_indices: gpus,
+            network: false,
+            mem_mb: 512,
+            cpu_cores: 1,
+            pids: 64,
+            read_only: vec![],
+            log: scratch.join("log"),
+            log_limit: 4096,
+        };
+        let name = format!("fract-gpu-check-{}", std::process::id());
+        let mut command = oci_command(bin, &name, image, &spec);
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
+        let out = tokio::time::timeout(std::time::Duration::from_secs(60), command.output()).await;
+        let _ = std::fs::remove_dir_all(scratch);
+        let out = out.context("the test container did not start in time")??;
+        let error = String::from_utf8_lossy(&out.stderr);
+        anyhow::ensure!(out.status.success(), "{}", error.lines().next().unwrap_or("the test container failed"));
+        Ok(())
+    }
 }
 
 pub struct Running {

@@ -16,11 +16,14 @@ use fract_pay::random_hex;
 use fract_pricing::{quote_price, FxOracle, OfferPricing, QuoteContext};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
 const MAX_PENDING_PER_CLIENT: usize = 10;
+/// Longest a stopping host stays reachable for the clients it cancelled.
+const STOP_LINGER: Duration = Duration::from_secs(10);
 const MAX_PENDING: usize = 500;
 const MAX_INPUT_FILES: usize = 1000;
 const AD_TTL_SECS: u64 = 180;
@@ -62,6 +65,8 @@ pub(crate) enum Stop {
     ClientCancelled,
     HostCancelled,
     Finished,
+    /// The rented GPU turned out not to be doing the work.
+    NoGpu,
 }
 
 pub struct Host {
@@ -77,6 +82,10 @@ pub struct Host {
     pub(crate) dirs: JobDirs,
     pub(crate) state: Mutex<State>,
     pub(crate) shutdown: watch::Sender<bool>,
+    /// Set once the host is on its way out: no new work, no new advertisement.
+    stopping: AtomicBool,
+    /// Why GPUs cannot be used by jobs, if a start-up test found that they cannot.
+    gpu_unusable: Option<String>,
     /// Signalled when what the host offers changes.
     pub(crate) changed: tokio::sync::Notify,
 }
@@ -154,7 +163,11 @@ impl Host {
         }
         let (node, inbound) = Node::start(opts.key.clone(), net).await?;
         let addresses = node.wait_listening().await.unwrap_or_default();
-        let workloads = fract_exec::workload::supported(&backend, &images(&cfg));
+        let mut workloads = fract_exec::workload::supported(&backend, &images(&cfg));
+        if offers_inference(&cfg) {
+            workloads.push(WorkloadKind::Inference);
+        }
+        workloads.retain(|k| allowed_by(&cfg, *k));
         let info = StartInfo {
             peer_id: node.peer_id().to_string(),
             addresses: addresses.iter().map(ToString::to_string).collect(),
@@ -164,6 +177,10 @@ impl Host {
             public: cfg.public,
             currencies: opts.wallets.iter().map(|w| w.adapter.asset().id()).collect(),
         };
+        let gpu_unusable = check_gpu_passthrough(&backend, &cfg, &hardware, &data_dir).await;
+        if let Some(why) = &gpu_unusable {
+            tracing::warn!("GPU jobs are refused: {why}");
+        }
         let (shutdown, _) = watch::channel(false);
         let host = Arc::new(Host {
             key: opts.key,
@@ -186,6 +203,8 @@ impl Host {
             hardware,
             dirs,
             shutdown,
+            stopping: AtomicBool::new(false),
+            gpu_unusable,
             changed: tokio::sync::Notify::new(),
         });
         Ok((host, inbound, info))
@@ -226,33 +245,40 @@ impl Host {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
         loop {
             tokio::select! {
-                Some(i) = inbound.recv() => {
-                    let host = self.clone();
-                    tokio::spawn(async move {
-                        let response = host.handle(i.peer, i.request).await
-                            .unwrap_or_else(|e| Response::error("refused", format!("{e:#}")));
-                        let _ = i.reply.send(response);
-                    });
-                }
+                Some(i) = inbound.recv() => self.answer(i),
                 _ = stop.changed() => break,
                 _ = tokio::signal::ctrl_c() => break,
                 _ = term.recv() => break,
             }
         }
         tracing::info!("stopping");
+        self.stopping.store(true, Ordering::SeqCst);
         let _ = self.node.withdraw().await;
-        {
-            let st = self.lock();
-            for tx in st.running.values() {
-                let _ = tx.send(Some(Stop::HostCancelled));
+        let cancelled = self.cancel_all();
+        if !cancelled.is_empty() {
+            // Stay reachable so that clients learn their job was cancelled and
+            // can release their deposits. A second signal leaves at once.
+            let deadline = tokio::time::sleep(STOP_LINGER);
+            tokio::pin!(deadline);
+            let mut tick = tokio::time::interval(Duration::from_millis(200));
+            let mut settled_at = None;
+            loop {
+                tokio::select! {
+                    Some(i) = inbound.recv() => self.answer(i),
+                    _ = tick.tick() => {
+                        if self.all_settled(&cancelled) {
+                            // A moment more for the last receipt to be fetched.
+                            let since = *settled_at.get_or_insert_with(std::time::Instant::now);
+                            if since.elapsed() > Duration::from_secs(2) {
+                                break;
+                            }
+                        }
+                    }
+                    _ = &mut deadline => break,
+                    _ = tokio::signal::ctrl_c() => break,
+                    _ = term.recv() => break,
+                }
             }
-        }
-        // Running jobs finalise themselves; give them a moment to die.
-        for _ in 0..100 {
-            if self.lock().running.is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
         }
         for t in background {
             t.abort();
@@ -260,6 +286,34 @@ impl Host {
         self.node.shutdown().await;
         crate::control::remove(&self.data_dir);
         Ok(())
+    }
+
+    fn answer(self: &Arc<Self>, i: Inbound) {
+        let host = self.clone();
+        tokio::spawn(async move {
+            let response =
+                host.handle(i.peer, i.request).await.unwrap_or_else(|e| Response::error("refused", format!("{e:#}")));
+            let _ = i.reply.send(response);
+        });
+    }
+
+    /// Cancel every unfinished job, returning their ids.
+    fn cancel_all(&self) -> Vec<String> {
+        let mut st = self.lock();
+        let State { jobs, running, .. } = &mut *st;
+        let mut ids = Vec::new();
+        for job in jobs.values_mut().filter(|j| !j.state.is_terminal()) {
+            if let Err(e) = self.cancel(job, running, Stop::HostCancelled) {
+                tracing::error!("cannot cancel job {}: {e}", job.id);
+            }
+            ids.push(job.id.clone());
+        }
+        ids
+    }
+
+    fn all_settled(&self, ids: &[String]) -> bool {
+        let st = self.lock();
+        st.running.is_empty() && ids.iter().all(|id| st.jobs.get(id).is_some_and(|j| j.settlement.is_some()))
     }
 
     /// Watch the GPUs and keep the advertisement current.
@@ -277,19 +331,19 @@ impl Host {
             {
                 let mut st = self.lock();
                 let ours: BTreeSet<u32> = st.job_pids.values().flatten().copied().collect();
-                // Container processes are not in our tree, so their GPUs cannot be judged.
-                let container_gpus: BTreeSet<u32> = if matches!(self.backend, Backend::Oci { .. }) {
-                    st.running
-                        .keys()
-                        .filter_map(|id| st.jobs.get(id))
-                        .flat_map(|j| j.quote.gpu_indices.clone())
-                        .collect()
-                } else {
-                    BTreeSet::new()
-                };
+                // Memory held for a job by a container or by the inference server is
+                // not in our process tree, so those GPUs cannot be judged.
+                let containers = matches!(self.backend, Backend::Oci { .. });
+                let opaque_gpus: BTreeSet<u32> = st
+                    .running
+                    .keys()
+                    .filter_map(|id| st.jobs.get(id))
+                    .filter(|j| containers || matches!(j.workload, Workload::Inference { .. }))
+                    .flat_map(|j| j.quote.gpu_indices.clone())
+                    .collect();
                 st.foreign_mb = gpus
                     .iter()
-                    .filter(|g| !container_gpus.contains(&g.index))
+                    .filter(|g| !opaque_gpus.contains(&g.index))
                     .map(|g| {
                         let mb = apps.iter().filter(|a| a.0 == g.uuid && !ours.contains(&a.1)).map(|a| a.2).sum();
                         (g.index, mb)
@@ -303,7 +357,7 @@ impl Host {
             }
             self.expire_waiting();
             let cfg = self.config();
-            if cfg.public {
+            if cfg.public && !self.stopping.load(Ordering::SeqCst) {
                 let ad = self.build_ad();
                 // Re-sign when something changed or the old one is getting stale.
                 let body =
@@ -419,13 +473,10 @@ impl Host {
 
     fn workloads(&self, cfg: &HostConfig) -> Vec<WorkloadKind> {
         let mut kinds = fract_exec::workload::supported(&self.backend, &images(cfg));
-        let inf = &cfg.inference;
-        if !inf.models.is_empty() && (inf.ollama_url.is_some() || inf.openai_url.is_some()) {
+        if offers_inference(cfg) {
             kinds.push(WorkloadKind::Inference);
         }
-        if !cfg.workloads.is_empty() {
-            kinds.retain(|k| cfg.workloads.iter().any(|w| WorkloadKind::parse(w) == Some(*k)));
-        }
+        kinds.retain(|k| allowed_by(cfg, *k));
         kinds
     }
 
@@ -498,6 +549,9 @@ impl Host {
             ensure!(takes(&self.accepted_assets(cfg, &[])), "this host does not accept {}", q.asset);
             return Ok(Selection { gpus: vec![], cards: vec![card], max_secs });
         }
+        if let Some(why) = &self.gpu_unusable {
+            bail!("this host's GPUs cannot be used by jobs: {why}");
+        }
         let mut reasons = BTreeSet::new();
         let mut chosen: Vec<Gpu> = Vec::new();
         for g in &st.gpus {
@@ -543,6 +597,7 @@ impl Host {
 
     async fn quote(&self, client: PeerId, mut q: QuoteRequest) -> Result<Signed<Quote>> {
         let cfg = self.config();
+        ensure!(!self.stopping.load(Ordering::SeqCst), "this host is shutting down");
         let client = client.to_string();
         self.check_client(&cfg, &client)?;
         ensure!(self.available_now(&cfg), "the host is outside its availability schedule");
@@ -1086,14 +1141,14 @@ impl Host {
     }
 
     async fn infer(&self, peer: PeerId, id: String, prompt: String, max_tokens: Option<u32>) -> Result<Response> {
-        let (engine, model, limit) = {
+        let (engine, model, limit, gpu) = {
             let mut st = self.lock();
             let job = Self::owned(&mut st, &peer, &id)?;
             ensure!(job.state == JobState::Running, "the session is {}", job.state.label());
             let Workload::Inference { engine, model, session: true, max_tokens: limit, .. } = &job.workload else {
                 bail!("this job is not an inference session")
             };
-            (*engine, model.clone(), limit.unwrap_or(512))
+            (*engine, model.clone(), limit.unwrap_or(512), !job.real_gpus().is_empty())
         };
         let cfg = self.config();
         let url = match engine {
@@ -1103,14 +1158,48 @@ impl Host {
         .context("the engine is no longer offered")?;
         let n = max_tokens.unwrap_or(limit).min(limit).min(4096);
         let reply = fract_exec::inference::generate(engine, &url, &model, &prompt, n).await?;
+        if gpu && fract_exec::inference::on_cpu(engine, &url, &model).await {
+            if let Some(tx) = self.lock().running.get(&id) {
+                let _ = tx.send(Some(Stop::NoGpu));
+            }
+            bail!("this host ran the model on its CPU; the session is over and costs nothing");
+        }
         let status = Self::owned(&mut self.lock(), &peer, &id)?.status();
         Ok(Response::Infer { reply, status })
     }
 }
 
+/// Try the real GPUs in a container once. `Some` explains why they cannot be used.
+async fn check_gpu_passthrough(
+    backend: &Backend,
+    cfg: &HostConfig,
+    hardware: &Hardware,
+    data_dir: &std::path::Path,
+) -> Option<String> {
+    let gpus: Vec<u32> = hardware.gpus.iter().filter(|g| !g.model.starts_with("Simulated ")).map(|g| g.index).collect();
+    let i = &cfg.images;
+    let image = i.python.iter().chain(&i.batch).chain(&i.blender).chain(&i.allowed).find(|i| backend.has_image(i))?;
+    if gpus.is_empty() {
+        return None;
+    }
+    let error = backend.check_container_gpu(image, gpus, &data_dir.join("gpu-check")).await.err()?;
+    Some(format!("a container cannot reach the GPU: {error:#}"))
+}
+
+fn offers_inference(cfg: &HostConfig) -> bool {
+    let inf = &cfg.inference;
+    !inf.models.is_empty() && (inf.ollama_url.is_some() || inf.openai_url.is_some())
+}
+
+/// Whether the owner's workload list, if any, includes this kind.
+fn allowed_by(cfg: &HostConfig, kind: WorkloadKind) -> bool {
+    cfg.workloads.is_empty() || cfg.workloads.iter().any(|w| WorkloadKind::parse(w) == Some(kind))
+}
+
 pub(crate) fn images(cfg: &HostConfig) -> fract_exec::workload::Images {
     fract_exec::workload::Images {
         blender: cfg.images.blender.clone(),
+        blender_program: cfg.blender_path.as_ref().map(Into::into),
         python: cfg.images.python.clone(),
         batch: cfg.images.batch.clone(),
         allowed: cfg.images.allowed.clone(),

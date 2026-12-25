@@ -29,6 +29,16 @@ Each GPU has its own price, currencies and limits. Changes apply to a running ho
 
 GPU jobs and CPU-only jobs are priced separately. A host sells time without a GPU only when `--cpu-hourly` is set.
 
+### Renders
+
+Some distributions, Ubuntu and Debian among them, ship a Blender that cannot use the GPU in Cycles. Point the host at an official build from blender.org:
+
+```sh
+fract host configure --blender-path ~/blender-5.0.1-linux-x64/blender
+```
+
+A render that was sold a GPU and cannot use it fails and costs the client nothing. FRACT never lets it fall back to the CPU.
+
 ## Limits
 
 | What | Option | Notes |
@@ -56,7 +66,9 @@ A client identity costs nothing to create, so limits on identities do not stop a
 `--sandbox auto` picks bubblewrap, then Docker, then Podman.
 
 - **bubblewrap**: no network, no access to your home directory, a seccomp filter, and CPU, memory and process limits through systemd user scopes. Jobs use the programs installed on your machine.
-- **Docker or Podman**: jobs run in images you name with `--python-image`, `--batch-image`, `--blender-image` and `--allow-image`. Images are never pulled for a client. CI runs CPU jobs through Docker; Podman and GPUs in containers are untested.
+- **Docker or Podman**: jobs run in images you name with `--python-image`, `--batch-image`, `--blender-image` and `--allow-image`. Images are never pulled for a client. CI runs CPU jobs through Docker. GPU jobs have been tested with rootless Podman.
+
+For GPUs in containers, install the NVIDIA Container Toolkit and, for Podman, generate its device list (`nvidia-ctk cdi generate --output=/var/run/cdi/nvidia.yaml`; recent packages do this themselves). The host tries the GPU in a container when it starts and refuses GPU jobs if that fails.
 
 Read [SECURITY.md](../SECURITY.md) before accepting strangers' code.
 
@@ -67,6 +79,8 @@ fract host configure --model llama3.2 --ollama-url http://127.0.0.1:11434
 ```
 
 Clients may only use the models you list. Your inference server is not exposed to them; the host forwards prompts.
+
+For a job that rented a GPU, the host asks Ollama whether the model is in video memory and ends the job at no charge if it is not. The model is unloaded when the job ends. OpenAI-compatible servers cannot be asked, so nothing is checked for them.
 
 ## Running and money
 
