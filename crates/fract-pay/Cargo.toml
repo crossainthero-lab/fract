@@ -1,0 +1,24 @@
+[package]
+name = "fract-pay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+fract-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+hex.workspace = true
+sha2.workspace = true
+rand.workspace = true
+tracing.workspace = true
+reqwest.workspace = true
+base64.workspace = true
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+libp2p-identity = { version = "0.3", features = ["ed25519", "rand"] }

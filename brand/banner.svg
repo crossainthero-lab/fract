@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640">
+<title>FRACT</title>
+<rect width="1280" height="640" fill="#111519"/>
+<g transform="translate(156 240) scale(1.6)"><g><path d="M0 0H50V100H0Z" fill="#F3F0E8"/>
+<path d="M62 0H100V34H62Z" fill="#F3F0E8"/>
+<path d="M62 46H100V100H62Z" fill="#D2540F"/></g>
+<g transform="translate(136 0)"><path transform="translate(0 0)" d="M0 0H70V16H16V42H58V58H16V100H0Z" fill-rule="evenodd" fill="#F3F0E8"/>
+<path transform="translate(86 0)" d="M0 0H54A27 27 0 0 1 54 54H16V100H0Z M16 16V38H54A11 11 0 0 0 54 16Z" fill-rule="evenodd" fill="#F3F0E8"/>
+<path transform="translate(86 0)" d="M42.26 50H60.26L82 100H64Z" fill-rule="evenodd" fill="#F3F0E8"/>
+<path transform="translate(180 0)" d="M0 100L36 0H52L88 100H70L61.36 76H26.64L18 100Z M32.4 60H55.6L44 27.8Z" fill-rule="evenodd" fill="#F3F0E8"/>
+<path transform="translate(282 0)" d="M83.7 21.3A46 50 0 1 0 83.7 78.7L70.6 69.5A30 34 0 1 1 70.6 30.5Z" fill-rule="evenodd" fill="#F3F0E8"/>
+<path transform="translate(376 0)" d="M0 0H84V16H50V100H34V16H0Z" fill-rule="evenodd" fill="#F3F0E8"/></g></g>
+</svg>

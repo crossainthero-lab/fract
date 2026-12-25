@@ -1,0 +1,10 @@
+/target
+/.antislop
+/dist
+*.key
+*.pem
+.env
+.env.*
+*.keystore
+.fract/
+__pycache__/

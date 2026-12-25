@@ -1,0 +1,20 @@
+[package]
+name = "fract-exec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+fract-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+sha2.workspace = true
+hex.workspace = true
+seccompiler = { version = "0.5", default-features = false }
+libc = { version = "0.2.192", default-features = false }
+reqwest.workspace = true

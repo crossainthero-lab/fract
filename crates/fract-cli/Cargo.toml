@@ -1,0 +1,34 @@
+[package]
+name = "fract-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+chrono.workspace = true
+fract-core.workspace = true
+fract-pricing.workspace = true
+fract-pay.workspace = true
+fract-exec.workspace = true
+fract-net.workspace = true
+fract-host.workspace = true
+fract-client.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+toml.workspace = true
+rpassword = "7"
+fract-pay-evm.workspace = true
+fract-pay-utxo.workspace = true
+fract-pay-solana.workspace = true
+fract-pay-monero.workspace = true
+futures.workspace = true
+
+[[bin]]
+name = "fract"
+path = "src/main.rs"

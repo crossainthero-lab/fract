@@ -1,0 +1,53 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/crossainthero-lab/fract"
+rust-version = "1.90"
+
+[workspace.dependencies]
+fract-core = { path = "crates/fract-core" }
+fract-pricing = { path = "crates/fract-pricing" }
+fract-pay = { path = "crates/fract-pay" }
+fract-pay-evm = { path = "crates/fract-pay-evm" }
+fract-pay-utxo = { path = "crates/fract-pay-utxo" }
+fract-pay-solana = { path = "crates/fract-pay-solana" }
+fract-pay-monero = { path = "crates/fract-pay-monero" }
+fract-exec = { path = "crates/fract-exec" }
+fract-net = { path = "crates/fract-net" }
+fract-host = { path = "crates/fract-host" }
+fract-client = { path = "crates/fract-client" }
+
+anyhow = "1"
+async-trait = "0.1"
+base64 = "0.22"
+bs58 = "0.5"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+clap = { version = "4", features = ["derive", "env"] }
+futures = "0.3"
+hex = "0.4"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["io", "compat"] }
+toml = "0.9"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+# Money arithmetic must never wrap silently.
+overflow-checks = true
+lto = "thin"
+codegen-units = 4
+strip = true
