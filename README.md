@@ -38,6 +38,8 @@ cd fract
 cargo install --path crates/fract-cli
 ```
 
+Or take a static x86_64 or aarch64 binary from [Releases](https://github.com/crossainthero-lab/fract/releases).
+
 ## Try it on one machine
 
 This runs a host and a client against a mock chain. No real money or network is involved. Use three terminals.
@@ -116,7 +118,7 @@ Escrow and prepaid are not equally safe. [docs/payments.md](docs/payments.md) se
 **Written but not proven**
 - Docker and Podman sandbox: it has never executed a job
 - Relaying and hole punching: tested on one machine, not across real NATs
-- Public testnets (sepolia, signet, devnet, stagenet): configured, never run
+- Public testnets (sepolia, signet, devnet, stagenet): no transaction has been sent on any of them
 - OpenAI-compatible inference servers
 - GPU power limits and temperature suspension on real hardware
 

@@ -54,6 +54,7 @@ Signing keys, if you import one, are encrypted with Argon2id and ChaCha20-Poly13
 - Payment windows are about 30 seconds. On a chain with slow confirmations, a host should raise `payments.window`, or jobs will pause waiting.
 - Bitcoin and Litecoin settlement fees are fixed when the channel opens (`fee_reserve`). There is no fee bumping.
 - Monero wallet RPC authentication is not supported; bind it to 127.0.0.1.
+- Monero has only worked on regtest. On a short chain in stagenet mode, `get_tx_proof` failed with `Failed to calculate transaction hash`; the cause is not known.
 - The Ethereum contract (`contracts/evm/FractChannel.sol`) is unaudited.
 - A contract must be deployed on a network before ETH or ERC-20 channels work there. `fract dev deploy-evm` deploys to a development chain.
 - No public testnet has been exercised. The Solana devnet faucet refused requests when tried.
