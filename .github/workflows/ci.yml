@@ -38,6 +38,11 @@ jobs:
         run: |
           cargo build --locked
           python3 scripts/e2e.py
+      - name: Docker sandbox
+        run: |
+          docker pull -q alpine:3.22
+          docker pull -q python:3.13-alpine
+          python3 scripts/e2e_container.py
       - name: Ethereum and USDC on anvil
         run: |
           mkdir -p "$HOME/.cache/fract-devtools/foundry"

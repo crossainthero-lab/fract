@@ -141,6 +141,8 @@ def state_of(outcome):
 class Net:
     """The processes every scenario shares."""
 
+    HOST_ARGS = ()
+
     def __init__(self, env, args):
         self.env, self.args = env, args
         self.chain_port = free_port()
@@ -154,7 +156,7 @@ class Net:
             (l for l in env.log("boot").splitlines() if l.startswith("/ip4/127.0.0.1/")), None))
 
         self.client_id = self.make_client("client")
-        self.host = self.make_host("host", "rig", hourly="36", gpus="RTX 5090:32768x4")
+        self.host = self.make_host("host", "rig", hourly="36", gpus="RTX 5090:32768x4", extra=self.HOST_ARGS)
         self.host2 = None
 
     def make_host(self, who, name, hourly, gpus, extra=(), denomination="MOCK"):
