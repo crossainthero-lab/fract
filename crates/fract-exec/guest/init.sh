@@ -7,16 +7,28 @@ mount -t devtmpfs dev /dev
 mount -t proc proc /proc
 mount -t sysfs sys /sys
 for m in virtio_mmio virtio_pci virtio_blk crc32c_generic squashfs ext4 overlay; do modprobe "$m" >/dev/null 2>&1; done
-i=0
-while [ ! -b /dev/vdc ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
-
 fail() { echo "fract-vm: $*"; reboot -f; }
 
-mount -t squashfs -o ro /dev/vda /lower || fail "cannot mount the root image"
+# Disks are found by their serial: the order they appear in differs between
+# machine types.
+disk() {
+    for d in /sys/block/vd*; do
+        [ "$(cat "$d/serial" 2>/dev/null)" = "$1" ] && echo "/dev/${d##*/}" && return 0
+    done
+    return 1
+}
+i=0
+until root_disk=$(disk root) && job_disk=$(disk job) && out_disk=$(disk out); do
+    [ $i -lt 100 ] || fail "a virtual disk is missing"
+    sleep 0.05
+    i=$((i + 1))
+done
+
+mount -t squashfs -o ro "$root_disk" /lower || fail "cannot mount the root image"
 mount -t tmpfs -o size=64m tmpfs /over && mkdir /over/u /over/w || fail "cannot make a scratch layer"
 mount -t overlay -o nosuid,nodev,lowerdir=/lower,upperdir=/over/u,workdir=/over/w overlay /root || fail "cannot mount the root"
 mkdir -p /root/job /root/fract /root/proc /root/dev /root/tmp
-mount -t ext4 -o nosuid,nodev /dev/vdb /root/job || fail "cannot mount the job disk"
+mount -t ext4 -o nosuid,nodev "$job_disk" /root/job || fail "cannot mount the job disk"
 mount -t tmpfs -o nosuid,nodev,mode=1777 tmpfs /root/tmp
 mount -t proc -o nosuid,nodev,noexec proc /root/proc
 # Only the character devices a program expects; the disks stay out of reach.
@@ -51,10 +63,10 @@ kill -9 -1 2>/dev/null
 sleep 0.1
 packed=1
 if [ -d /root/job/out ] && [ ! -L /root/job/out ]; then
-    if (cd /root/job && tar -cf - out; echo $? >/tar-status) | dd of=/dev/vdc bs=4096 seek=1 conv=notrunc 2>/dev/null; then
+    if (cd /root/job && tar -cf - out; echo $? >/tar-status) | dd of="$out_disk" bs=4096 seek=1 conv=notrunc 2>/dev/null; then
         packed=$(cat /tar-status)
     fi
 fi
-printf 'FRACT1 %d %d\n' "$status" "$packed" | dd of=/dev/vdc bs=4096 conv=notrunc 2>/dev/null
+printf 'FRACT1 %d %d\n' "$status" "$packed" | dd of="$out_disk" bs=4096 conv=notrunc 2>/dev/null
 sync
 reboot -f

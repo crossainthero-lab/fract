@@ -218,6 +218,9 @@ async fn pump_after<R: tokio::io::AsyncRead + Unpin>(
     let mut buf = vec![0u8; 8192];
     while let Ok(n) = r.read(&mut buf).await {
         if n == 0 {
+            // The job never started. The end of the console says why.
+            let tail = seen.split_off(seen.len().saturating_sub(2048));
+            let _ = tx.send(tail).await;
             return;
         }
         seen.extend_from_slice(&buf[..n]);

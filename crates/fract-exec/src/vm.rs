@@ -282,7 +282,7 @@ fn qemu_args(spec: &VmSpec<'_>, disks: &Disks, kvm: bool) -> Vec<String> {
         // Commas separate options, so one in a path has to be doubled.
         let file = path.to_string_lossy().replace(',', ",,");
         add(&["-drive", &format!("id={id},file={file},format=raw,if=none{extra}")]);
-        add(&["-device", &format!("virtio-blk-device,drive={id}")]);
+        add(&["-device", &format!("virtio-blk-device,drive={id},serial={id}")]);
     }
     a
 }
