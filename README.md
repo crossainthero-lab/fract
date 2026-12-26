@@ -136,6 +136,7 @@ Escrow and prepaid are not equally safe. [docs/payments.md](docs/payments.md) se
 
 **Written but not proven**
 - Hole punching across real routers: it has not yet succeeded outside the lab
+- Relaying through someone else's relay across the internet
 - Virtual machines on ARM64 hardware (tested under emulation only)
 - Hosts with more than one real GPU
 - Public testnets (sepolia, signet, devnet, stagenet): no transaction has been sent on any of them

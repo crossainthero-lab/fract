@@ -106,7 +106,21 @@ The Spark served paid jobs to the desktop over the LAN. See [spark.md](spark.md)
 
 ## Across the internet (`scripts/internet_test.py`)
 
-INTERNET_RESULTS
+26 December 2026. The host was a GitHub-hosted runner behind its provider's NAT; the client was the desktop behind a home router. Neither opened a port. The mock chain and two FRACT bootstrap and relay nodes ran on the runner and were reached through Cloudflare quick tunnels, so the relays were not independently operated. All money was mock money.
+
+| Step | Result | Time |
+|---|---|---|
+| Discover the host | found, about 420 ms away | 6.5 s |
+| Connect through a relay | relayed path, about 440 ms | |
+| Quote, pay, run a Python job, collect | succeeded | 22 s |
+| The same with an 8 MiB input | succeeded, contents verified | 16 s |
+| Kill the client mid-job, then `attach` | result collected | 42 s |
+| Stop the first bootstrap and relay node, then search | found | 13 s |
+| Run another job | succeeded | 14 s |
+
+**No direct connection was made.** The host recorded one hole punch attempt, which failed, and none that succeeded, so all traffic stayed on the relay.
+
+A public IPFS node was also configured, to report each side's address and to act as a third relay. The four public IPFS bootstrap nodes refused relay reservations when tried, so do not count on public libp2p nodes to relay for you.
 
 ## Not tested
 
