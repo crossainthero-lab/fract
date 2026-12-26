@@ -2111,7 +2111,7 @@ dependencies = [
 
 [[package]]
 name = "fract-cli"
-version = "0.2.0-dev"
+version = "0.2.0-dev.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2140,7 +2140,7 @@ dependencies = [
 
 [[package]]
 name = "fract-client"
-version = "0.2.0-dev"
+version = "0.2.0-dev.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2162,7 +2162,7 @@ dependencies = [
 
 [[package]]
 name = "fract-core"
-version = "0.2.0-dev"
+version = "0.2.0-dev.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2177,7 +2177,7 @@ dependencies = [
 
 [[package]]
 name = "fract-exec"
-version = "0.2.0-dev"
+version = "0.2.0-dev.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2195,7 +2195,7 @@ dependencies = [
 
 [[package]]
 name = "fract-host"
-version = "0.2.0-dev"
+version = "0.2.0-dev.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2220,7 +2220,7 @@ dependencies = [
 
 [[package]]
 name = "fract-net"
-version = "0.2.0-dev"
+version = "0.2.0-dev.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2241,7 +2241,7 @@ dependencies = [
 
 [[package]]
 name = "fract-pay"
-version = "0.2.0-dev"
+version = "0.2.0-dev.1"
 dependencies = [
  "anyhow",
  "argon2",
@@ -2263,7 +2263,7 @@ dependencies = [
 
 [[package]]
 name = "fract-pay-evm"
-version = "0.2.0-dev"
+version = "0.2.0-dev.1"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -2287,7 +2287,7 @@ dependencies = [
 
 [[package]]
 name = "fract-pay-monero"
-version = "0.2.0-dev"
+version = "0.2.0-dev.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2306,7 +2306,7 @@ dependencies = [
 
 [[package]]
 name = "fract-pay-solana"
-version = "0.2.0-dev"
+version = "0.2.0-dev.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2323,7 +2323,7 @@ dependencies = [
 
 [[package]]
 name = "fract-pay-utxo"
-version = "0.2.0-dev"
+version = "0.2.0-dev.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2343,7 +2343,7 @@ dependencies = [
 
 [[package]]
 name = "fract-pricing"
-version = "0.2.0-dev"
+version = "0.2.0-dev.1"
 dependencies = [
  "anyhow",
  "async-trait",
