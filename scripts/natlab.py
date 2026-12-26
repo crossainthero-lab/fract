@@ -119,6 +119,7 @@ class Lab(Env):
         uid, gid = os.environ["FRACT_LAB"].split(":")
         self.drop = ["unshare", "--user", f"--map-user={uid}", f"--map-group={gid}"]
         self.env["XDG_RUNTIME_DIR"] = f"/run/user/{uid}"
+        self.env.setdefault("FRACT_LOG", "warn,fract_net=debug")
 
     def argv(self, who):
         return ["ip", "netns", "exec", self.places.get(who, who), *self.drop, *super().argv(who)]
@@ -332,6 +333,11 @@ def main():
     print(f"\n{len(RESULTS) - len(failed)} passed, {len(failed)} failed")
     if failed:
         print(f"state kept in {env.base}")
+        # CI keeps nothing of the lab, so say what each side saw.
+        for name in ["search.log", "diagnose.log", "host.log", "r1.log", "r2.log"]:
+            log = env.base / name
+            if log.exists():
+                print(f"\n--- {name}\n" + log.read_text(errors="replace")[-3500:])
     sys.exit(1 if failed else 0)
 
 

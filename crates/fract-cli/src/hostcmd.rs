@@ -125,7 +125,7 @@ pub struct ConfigureArgs {
     /// Comma-separated: blender, python, batch, container, inference.
     #[arg(long, value_delimiter = ',')]
     workloads: Option<Vec<String>>,
-    /// auto, bwrap, docker or podman.
+    /// auto, bwrap, docker, podman or vm.
     #[arg(long)]
     sandbox: Option<String>,
     /// Container images clients may run (repeatable).
