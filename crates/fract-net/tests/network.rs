@@ -35,6 +35,7 @@ fn ad(key: &Keypair, name: &str, seq: u64) -> SignedAd {
             max_job_secs: 60,
             upload_mbps: None,
             open_slots: 1,
+            security: None,
         },
         key,
     )
@@ -98,7 +99,8 @@ async fn hosts_are_discovered_and_survive_losing_bootstrap_nodes() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_host_behind_a_relay_is_reachable() {
-    let (relay, _) = node(NetConfig { listen: listen(), relay_server: true, ..Default::default() }).await;
+    let (relay, _) =
+        node(NetConfig { listen: listen(), relay_server: Some(Default::default()), ..Default::default() }).await;
     let r = relay.wait_listening().await.unwrap().into_iter().find(|a| a.to_string().contains("/tcp/")).unwrap();
 
     // The host opens no listening socket of its own.
@@ -126,6 +128,128 @@ async fn a_host_behind_a_relay_is_reachable() {
         }
     }
     assert_eq!(got.as_deref(), Some("behind-nat"));
+}
+
+async fn reaches(from: &Node, to: &Node) -> bool {
+    matches!(
+        tokio::time::timeout(Duration::from_secs(5), from.request(to.peer_id(), Request::Status { job: "x".into() }))
+            .await,
+        Ok(Ok(Response::Ok))
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_network_admits_only_key_holders() {
+    let tcp = vec![listen()[0].clone()];
+    let net = |key: Option<[u8; 32]>| NetConfig { listen: tcp.clone(), private_key: key, ..Default::default() };
+    let (server, _) = node(net(Some([7; 32]))).await;
+    let addr = server.wait_listening().await.unwrap()[0].clone();
+    for (key, admitted) in [(Some([7; 32]), true), (Some([8; 32]), false), (None, false)] {
+        let (other, _) = node(net(key)).await;
+        other.dial(addr.clone()).await.unwrap();
+        assert_eq!(reaches(&other, &server).await, admitted, "key {:?}", key.map(|k| k[0]));
+        other.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn peers_learnt_from_a_bootstrap_node_outlive_it() {
+    let (boot, _) = node(NetConfig { listen: listen(), ..Default::default() }).await;
+    let b = boot.wait_listening().await.unwrap()[0].clone();
+    let (host, key) = node(NetConfig { listen: listen(), bootstrap: vec![b.clone()], ..Default::default() }).await;
+    host.wait_listening().await.unwrap();
+    host.advertise(ad(&key, "host", 1)).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let dir = std::env::temp_dir().join(format!("fract-pex-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("peers.json");
+    let (first, _) = node(NetConfig { bootstrap: vec![b], peers_file: Some(file.clone()), ..Default::default() }).await;
+    // Peer exchange alone, without searching for the host.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    first.shutdown().await;
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(saved.contains(&host.peer_id().to_string()), "not learnt: {saved}");
+
+    boot.shutdown().await;
+    let (later, _) = node(NetConfig { peers_file: Some(file), ..Default::default() }).await;
+    assert_eq!(names(&later).await, ["host"]);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// A relay cuts a connection that moves more than its limit.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_enforces_its_byte_limit() {
+    use futures::{AsyncReadExt, AsyncWriteExt, StreamExt};
+    let limits = fract_net::RelayLimits { max_circuit_mb: 2, ..Default::default() };
+    let (relay, _) = node(NetConfig { listen: listen(), relay_server: Some(limits), ..Default::default() }).await;
+    let r = relay.wait_listening().await.unwrap().into_iter().find(|a| a.to_string().contains("/tcp/")).unwrap();
+    let (host, _) = node(NetConfig { bootstrap: vec![r.clone()], relays: vec![r], ..Default::default() }).await;
+    let mut circuit = None;
+    for _ in 0..100 {
+        circuit = host.listen_addrs().into_iter().find(|a| a.iter().any(|p| p == Protocol::P2pCircuit));
+        if circuit.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let protocol = libp2p::StreamProtocol::new("/test/count/1");
+    let mut incoming = host.streams().accept(protocol.clone()).unwrap();
+    let counter = tokio::spawn(async move {
+        let (_, mut s) = incoming.next().await.unwrap();
+        let (mut got, mut buf) = (0u64, vec![0u8; 65536]);
+        while let Ok(n) = s.read(&mut buf).await {
+            if n == 0 {
+                break;
+            }
+            got += n as u64;
+        }
+        got
+    });
+    let (client, _) = node(NetConfig::default()).await;
+    client.dial(circuit.expect("no relay reservation")).await.unwrap();
+    assert!(reaches(&client, &host).await);
+    let mut s = client.streams().open_stream(host.peer_id(), protocol).await.unwrap();
+    let chunk = vec![1u8; 65536];
+    let send = async {
+        for _ in 0..128 {
+            if s.write_all(&chunk).await.is_err() {
+                break;
+            }
+        }
+        let _ = s.close().await;
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(20), send).await;
+    let got = tokio::time::timeout(Duration::from_secs(20), counter).await.unwrap().unwrap();
+    assert!(got > 512 * 1024, "the relay carried almost nothing: {got}");
+    assert!(got < 3 * 1024 * 1024, "the limit was not applied: {got}");
+}
+
+/// Every command a client runs opens new circuits, so a relay has to take many
+/// from one peer in a short while.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_serves_one_client_over_and_over() {
+    let limits = fract_net::RelayLimits::default();
+    let (relay, _) = node(NetConfig { listen: listen(), relay_server: Some(limits), ..Default::default() }).await;
+    let r = relay.wait_listening().await.unwrap().into_iter().find(|a| a.to_string().contains("/tcp/")).unwrap();
+    let (host, _) = node(NetConfig { bootstrap: vec![r.clone()], relays: vec![r], ..Default::default() }).await;
+    let mut circuit = None;
+    for _ in 0..100 {
+        circuit = host.listen_addrs().into_iter().find(|a| a.iter().any(|p| p == Protocol::P2pCircuit));
+        if circuit.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let circuit = circuit.expect("no relay reservation");
+    // The same key each time, as a client's repeated commands have.
+    let key = Keypair::generate_ed25519();
+    for attempt in 0..40 {
+        let (client, _inbound) = Node::start(key.clone(), NetConfig::default()).await.unwrap();
+        client.dial(circuit.clone()).await.unwrap();
+        assert!(reaches(&client, &host).await, "refused on attempt {attempt}");
+        client.shutdown().await;
+    }
 }
 
 #[tokio::test]

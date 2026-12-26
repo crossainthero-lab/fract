@@ -24,6 +24,8 @@ pub struct Filter {
     pub min_reputation: Option<u32>,
     /// Millionths of the reference currency.
     pub max_hourly_micro: Option<u64>,
+    /// Lowest isolation the host must claim.
+    pub security: Option<Security>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -159,7 +161,8 @@ impl Client {
             if ad.version != PROTOCOL_VERSION || ad.open_slots == 0 {
                 continue;
             }
-            if filter.workload.is_some_and(|w| !ad.workloads.contains(&w))
+            if filter.security.is_some_and(|s| !ad.security.is_some_and(|have| have >= s))
+                || filter.workload.is_some_and(|w| !ad.workloads.contains(&w))
                 || filter.image.as_ref().is_some_and(|i| !ad.images.contains(i))
                 || filter.model.as_ref().is_some_and(|m| !ad.models.contains(m))
                 || filter
@@ -273,6 +276,7 @@ mod tests {
                 max_job_secs: 1,
                 upload_mbps: None,
                 open_slots: 1,
+                security: None,
             },
             matching: vec![],
             latency_ms: Some(latency),

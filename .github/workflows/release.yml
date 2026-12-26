@@ -35,4 +35,11 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --prerelease --generate-notes
+        run: |
+          notes="docs/releases/$GITHUB_REF_NAME.md"
+          if [ -f "$notes" ]; then
+            gh release create "$GITHUB_REF_NAME" dist/* --prerelease \
+              --title "FRACT $GITHUB_REF_NAME (development pre-release)" --notes-file "$notes"
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --prerelease --generate-notes
+          fi

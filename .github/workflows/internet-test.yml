@@ -1,0 +1,52 @@
+# A temporary host for `scripts/internet_test.py`. Runs only when asked: from
+# the Actions tab, or by pushing the client's id to the `internet-test` branch.
+name: Internet test host
+
+on:
+  workflow_dispatch:
+    inputs:
+      client:
+        description: Client id from `internet_test.py id`
+        required: true
+  push:
+    branches: [internet-test]
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.97.1
+      - uses: Swatinem/rust-cache@v2
+      - name: Prepare
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo loginctl enable-linger "$USER"
+          sudo systemctl start "user@$(id -u).service"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          curl -sSfL -o cloudflared https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-linux-amd64
+          echo "758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2  cloudflared" | sha256sum -c
+          chmod +x cloudflared
+      - run: cargo build --release --locked -p fract-cli
+      - name: Start the host
+        env:
+          CLIENT: ${{ inputs.client }}
+        run: |
+          client="${CLIENT:-$(cat .github/internet-test.client)}"
+          [[ "$client" =~ ^12D3KooW[1-9A-HJ-NP-Za-km-z]{44}$ ]]
+          python3 scripts/internet_test.py host-start --client "$client" --cloudflared "$PWD/cloudflared" --net net.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: net
+          path: net.json
+          retention-days: 1
+      - name: Serve, lose the first relay, then stop
+        run: python3 scripts/internet_test.py host-wait --net net.json

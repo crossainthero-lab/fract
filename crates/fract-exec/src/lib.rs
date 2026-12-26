@@ -4,7 +4,9 @@
 pub mod hardware;
 pub mod inference;
 pub mod sandbox;
+pub mod security;
+pub mod vm;
 pub mod workload;
 
 pub use hardware::{Gpu, Hardware};
-pub use sandbox::{Backend, Running, SandboxSpec};
+pub use sandbox::{Backend, Exit, Running, SandboxSpec};

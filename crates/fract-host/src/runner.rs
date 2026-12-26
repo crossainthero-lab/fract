@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use fract_core::billing::Charge;
 use fract_core::money::Amount;
 use fract_core::now_unix;
-use fract_core::proto::{FileMeta, InferenceEngine, JobState, Workload};
+use fract_core::proto::{FileMeta, InferenceEngine, JobState, Security, Workload};
 use fract_core::units::parse_duration;
 use fract_exec::sandbox::{dir_size, Running, SandboxSpec};
 use fract_pay::Submission;
@@ -18,6 +18,8 @@ use tokio::sync::watch;
 
 pub(crate) const CLIENT_DONE: &str = "final payment received";
 const LOG_LIMIT: u64 = 4 * 1024 * 1024;
+/// Jobs are stopped before the disk fills, whatever their own allowance.
+const DISK_FLOOR_MB: u64 = 512;
 /// After a job ends, how long to wait for the client's final voucher.
 const FINAL_VOUCHER_GRACE_SECS: u64 = 60;
 /// How long a channel with nothing owed waits for the client's release.
@@ -100,6 +102,8 @@ async fn launch(host: &Host, job: &Job) -> Result<Work> {
             Ok(reply.text)
         })));
     }
+    // Memory may have gone elsewhere since the job was quoted.
+    host.memory_room(&cfg, job.quote.resources.ram_mb)?;
     let plan = fract_exec::workload::plan(
         &job.workload,
         &job.inputs,
@@ -121,6 +125,8 @@ async fn launch(host: &Host, job: &Job) -> Result<Work> {
         read_only: plan.read_only,
         log: host.dirs.log(&job.id),
         log_limit: LOG_LIMIT,
+        disk_mb: job.quote.resources.disk_mb,
+        owner: host.node.peer_id().to_string(),
     };
     Ok(Work::Process(host.backend.spawn(&spec).await?))
 }
@@ -205,13 +211,16 @@ async fn run_job(host: Arc<Host>, id: String, mut stop: watch::Receiver<Option<S
             Work::Process(p) => match p.try_wait().await {
                 Ok(Some(s)) if s.success() => break outcome(JobState::Succeeded),
                 Ok(Some(s))
-                    if s.code() == Some(fract_exec::workload::NO_GPU_EXIT)
+                    if s.code == Some(fract_exec::workload::NO_GPU_EXIT)
                         && matches!(job.workload, Workload::Blender { .. })
                         && !job.real_gpus().is_empty() =>
                 {
                     break host_fault("the render could not use the rented GPU")
                 }
-                Ok(Some(s)) => break outcome(JobState::Failed(format!("the workload exited with {s}"))),
+                Ok(Some(s)) if s.code.is_none() && job.quote.security == Some(Security::Isolated) => {
+                    break outcome(JobState::Failed(s.text))
+                }
+                Ok(Some(s)) => break outcome(JobState::Failed(format!("the workload exited with {}", s.text))),
                 Ok(None) => {}
                 Err(e) => break host_fault(e),
             },
@@ -288,11 +297,19 @@ async fn run_job(host: Arc<Host>, id: String, mut stop: watch::Receiver<Option<S
             };
         }
         if let Work::Process(p) = &work {
-            if ticks.is_multiple_of(8) {
+            if ticks.is_multiple_of(4) {
                 let dir = host.dirs.work(&id);
-                let used = tokio::task::spawn_blocking(move || dir_size(&dir)).await.unwrap_or(0);
-                if used > job.quote.resources.disk_mb.saturating_mul(1024 * 1024) {
+                let unlinked = p.unlinked_bytes(&dir);
+                let measured = dir.clone();
+                let used = tokio::task::spawn_blocking(move || dir_size(&measured)).await.unwrap_or(0);
+                if used.saturating_add(unlinked) > job.quote.resources.disk_mb.saturating_mul(1024 * 1024) {
                     break outcome(JobState::Failed("exceeded its disk allowance".into()));
+                }
+                if fract_exec::hardware::disk_free_mb(&dir) < DISK_FLOOR_MB {
+                    break host_fault("the host is running out of disk space");
+                }
+                if host.memory_reserve(&cfg).is_some_and(|r| fract_exec::hardware::memory().available_mb < r / 2) {
+                    break host_fault("the host ran short of memory");
                 }
             }
             if p.rss_mb() > job.quote.resources.ram_mb {

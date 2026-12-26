@@ -41,6 +41,13 @@ pub type Events = Arc<dyn Fn(Event) + Send + Sync>;
 /// transaction id of the last one.
 pub type PayPrompt = Arc<dyn Fn(&[PayStep]) -> Result<String> + Send + Sync>;
 
+/// A failure of the connection rather than a refusal by the host.
+fn retryable(e: &anyhow::Error) -> bool {
+    let text = format!("{e:#}");
+    !(text.contains("host refused") || text.contains("integrity check") || text.contains("size differs"))
+        || text.contains("already being uploaded")
+}
+
 pub struct RunRequest {
     pub peer: PeerId,
     pub quote: Signed<Quote>,
@@ -378,7 +385,24 @@ impl<'a> Session<'a> {
         );
         let mut control = self.client.node.streams();
         for ((_, path), meta) in local.iter().zip(metas) {
-            files::upload(&mut control, self.peer, &self.record.job, meta, path).await?;
+            // A dropped connection resumes where it left off.
+            let mut since = Instant::now();
+            loop {
+                match files::upload(&mut control, self.peer, &self.record.job, meta, path).await {
+                    Ok(()) => break,
+                    Err(e) if retryable(&e) && since.elapsed() < UNREACHABLE_TIMEOUT => {
+                        (self.events)(Event::Warning(format!("upload interrupted, resuming: {e:#}")));
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        // The host may have finished it as the reply was lost.
+                        let job = self.job();
+                        if self.status_call(Request::Status { job }).await.is_ok() {
+                            since = Instant::now();
+                        }
+                    }
+                    Err(e) if format!("{e:#}").contains("already received") => break,
+                    Err(e) => return Err(e),
+                }
+            }
             (self.events)(Event::Uploaded { path: meta.path.clone() });
         }
         let job = self.job();
@@ -511,7 +535,14 @@ impl<'a> Session<'a> {
                 if let Some(dir) = dest.parent() {
                     tokio::fs::create_dir_all(dir).await?;
                 }
-                files::download(&mut control, self.peer, &self.record.job, &meta, &dest).await?;
+                let since = Instant::now();
+                while let Err(e) = files::download(&mut control, self.peer, &self.record.job, &meta, &dest).await {
+                    if !retryable(&e) || since.elapsed() > UNREACHABLE_TIMEOUT {
+                        return Err(e.context(format!("fetch the rest with `fract download {}`", self.record.job)));
+                    }
+                    (self.events)(Event::Warning(format!("download interrupted, resuming: {e:#}")));
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
                 (self.events)(Event::Downloaded { path: dest.clone() });
                 saved.push(dest);
             }

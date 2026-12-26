@@ -84,7 +84,7 @@ pub fn supported(backend: &crate::Backend, images: &Images) -> Vec<WorkloadKind>
             }
             v.push(WorkloadKind::Batch);
         }
-        crate::Backend::Oci { .. } => {
+        crate::Backend::Oci { .. } | crate::Backend::Vm { .. } => {
             let have = |i: &Option<String>| i.as_deref().is_some_and(|i| backend.has_image(i));
             if have(&images.blender) {
                 v.push(WorkloadKind::Blender);
@@ -142,7 +142,7 @@ pub fn plan(
     images: &Images,
     gpu: bool,
 ) -> Result<Plan> {
-    let oci = matches!(backend, crate::Backend::Oci { .. });
+    let oci = backend.uses_images();
     let mut read_only = Vec::new();
     let mut program = |name: &str, found: Option<PathBuf>| -> Result<String> {
         if oci {
@@ -202,6 +202,7 @@ pub fn plan(
         }
         Workload::Container { image: wanted, command } => {
             ensure!(oci, "this host has no container runtime");
+            ensure!(!gpu || !matches!(backend, crate::Backend::Vm { .. }), "virtual machine jobs cannot use a GPU");
             ensure!(images.allowed.iter().any(|i| i == wanted), "this host does not allow image {wanted:?}");
             ensure!(!command.is_empty(), "give the command to run in the container");
             (command.clone(), Some(wanted.clone()))

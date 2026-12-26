@@ -201,7 +201,9 @@ class Rig:
             configure += ["--blender-path", args.blender_path]
         if args.ollama_url:
             configure += ["--model", args.model, "--ollama-url", args.ollama_url]
-        configure += ["--sandbox", args.sandbox]
+        # The test client is not known in advance. A remote run is still protected
+        # by manual approval.
+        configure += ["--sandbox", args.sandbox, "--public-gpu", "true"]
         if args.sandbox != "bwrap":
             configure += ["--python-image", args.image]
         env.cmd("host", *configure)
@@ -320,6 +322,15 @@ def t_cuda(rig):
     assert s["on_gpu_samples"] and s["job_vram_peak_mib"] >= 3000 and s["util_peak"] >= 90, s
     assert 19 <= s["billed_secs"] <= 40, s
     return f"{s['job_vram_peak_mib']} MiB, {s['util_mean']}% mean, billed {s['billed_secs']}s"
+
+
+@check("verify: the card computes correctly and matches what was advertised")
+def t_verify(rig):
+    p = rig.client.cmd("verify", "--yes", "--wait", "5", "--alloc-mib", "2048", *rig.peer)
+    r = p.data
+    assert r["passed"] and r["computation_correct"], r
+    rig.report["verify"] = r
+    return f"{r['reported_model']}, {r['giga_iterations_per_second']} G iterations/s"
 
 
 SCENE = """
@@ -552,7 +563,7 @@ def main():
     baseline = gpu_memory()
     rig = Rig(env, args)
     try:
-        checks = dict(search=t_search, cuda=t_cuda, cycles=t_cycles, eevee=t_eevee, inference=t_inference,
+        checks = dict(search=t_search, verify=t_verify, cuda=t_cuda, cycles=t_cycles, eevee=t_eevee, inference=t_inference,
                       cancel=t_cancel, timeout=t_timeout, no_fallback=t_no_fallback, host_stop=t_host_stop)
         # The search always runs: it settles how the client reaches the host.
         wanted = set(args.only.split(",")) | {"search"} if args.only else set(checks)

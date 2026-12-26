@@ -42,7 +42,32 @@ fn meminfo(key: &str) -> u64 {
         .unwrap_or(0)
 }
 
-fn disk_free_mb(path: &Path) -> u64 {
+/// The machine's memory right now.
+#[derive(Debug, Clone, Copy)]
+pub struct Memory {
+    pub available_mb: u64,
+    pub swap_total_mb: u64,
+    pub swap_free_mb: u64,
+}
+
+impl Memory {
+    pub fn swap_used_percent(&self) -> u64 {
+        if self.swap_total_mb == 0 {
+            return 0;
+        }
+        (self.swap_total_mb - self.swap_free_mb.min(self.swap_total_mb)) * 100 / self.swap_total_mb
+    }
+}
+
+pub fn memory() -> Memory {
+    Memory {
+        available_mb: meminfo("MemAvailable"),
+        swap_total_mb: meminfo("SwapTotal"),
+        swap_free_mb: meminfo("SwapFree"),
+    }
+}
+
+pub fn disk_free_mb(path: &Path) -> u64 {
     use std::os::unix::ffi::OsStrExt;
     let mut p = path;
     while !p.exists() {

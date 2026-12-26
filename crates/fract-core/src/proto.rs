@@ -119,6 +119,37 @@ pub fn gpu_model_matches(model: &str, wanted: &str) -> bool {
     norm(model).contains(&norm(wanted))
 }
 
+// ---------------------------------------------------------------- isolation
+
+/// How strongly a host keeps a job away from everything else, weakest first.
+/// It is the host's own claim: a client cannot check it.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub enum Security {
+    /// Only clients the owner listed. Network access may be allowed.
+    Trusted,
+    /// An unprivileged, networkless sandbox or container sharing the host kernel.
+    #[default]
+    Restricted,
+    /// A hardware virtual machine per job.
+    Isolated,
+}
+
+impl Security {
+    pub fn name(self) -> &'static str {
+        match self {
+            Security::Trusted => "trusted",
+            Security::Restricted => "restricted",
+            Security::Isolated => "isolated",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        [Security::Trusted, Security::Restricted, Security::Isolated]
+            .into_iter()
+            .find(|p| p.name() == s.to_ascii_lowercase())
+    }
+}
+
 // ---------------------------------------------------------------- advertisements
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -170,6 +201,9 @@ pub struct Advertisement {
     pub max_job_secs: u64,
     pub upload_mbps: Option<u32>,
     pub open_slots: u32,
+    /// Absent in advertisements from before version 0.2.
+    #[serde(default)]
+    pub security: Option<Security>,
 }
 
 impl Domain for Advertisement {
@@ -293,6 +327,8 @@ pub struct Quote {
     pub network_fee_note: String,
     /// Refund, finality and dispute conditions in plain words.
     pub conditions: Vec<String>,
+    #[serde(default)]
+    pub security: Option<Security>,
 }
 
 impl Domain for Quote {
@@ -471,6 +507,8 @@ pub enum Request {
     Attestations {
         subject: String,
     },
+    /// Addresses of other nodes, so the network survives losing any one of them.
+    Peers,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -484,6 +522,7 @@ pub enum Response {
     Infer { reply: InferenceReply, status: JobStatus },
     Receipt { receipt: Signed<UsageReceipt> },
     Attestations { items: Vec<Signed<Attestation>> },
+    Peers { addrs: Vec<String> },
     Ok,
     Error { code: String, message: String },
 }

@@ -19,13 +19,16 @@ Options:
 ## fract network
 
 ```text
-Inspect the peer-to-peer network
+Inspect the peer-to-peer network and choose how to join it
 
 Usage: fract network [OPTIONS] <COMMAND>
 
 Commands:
-  status  Whether this machine can reach the network
-  peers   Peers currently connected
+  status       Whether this machine can reach the network
+  peers        Peers currently connected
+  diagnostics  Check reachability, NAT, relays and bootstrap nodes, and say what to fix
+  bootstrap    The nodes you join the network through
+  key          Make a key for a private network. Share it only with its members
 
 ```
 
@@ -45,6 +48,147 @@ Peers currently connected
 
 Usage: fract network peers [OPTIONS]
 
+```
+
+## fract network diagnostics
+
+```text
+Check reachability, NAT, relays and bootstrap nodes, and say what to fix
+
+Usage: fract network diagnostics [OPTIONS]
+
+Options:
+      --seconds <SECONDS>  How long to watch before reporting [default: 12]
+      --peer <PEER>        Also connect to this peer and report the path to it (repeatable)
+      --redact             Leave IP addresses out, for output you will share
+```
+
+## fract network bootstrap
+
+```text
+The nodes you join the network through
+
+Usage: fract network bootstrap [OPTIONS] <COMMAND>
+
+Commands:
+  add     Join through this node as well (an address ending in /p2p/<id>)
+  remove  Stop using a node
+  list    Show the configured nodes
+
+```
+
+## fract network bootstrap add
+
+```text
+Join through this node as well (an address ending in /p2p/<id>)
+
+Usage: fract network bootstrap add [OPTIONS] <ADDRESS>
+
+Arguments:
+  <ADDRESS>
+
+```
+
+## fract network bootstrap remove
+
+```text
+Stop using a node
+
+Usage: fract network bootstrap remove [OPTIONS] <ADDRESS>
+
+Arguments:
+  <ADDRESS>
+
+```
+
+## fract network bootstrap list
+
+```text
+Show the configured nodes
+
+Usage: fract network bootstrap list [OPTIONS]
+
+```
+
+## fract network key
+
+```text
+Make a key for a private network. Share it only with its members
+
+Usage: fract network key [OPTIONS]
+
+```
+
+## fract relay
+
+```text
+Relay traffic for peers that cannot be reached directly
+
+Usage: fract relay [OPTIONS] <COMMAND>
+
+Commands:
+  start  Carry traffic for peers that cannot be reached directly. Runs until interrupted
+
+```
+
+## fract relay start
+
+```text
+Carry traffic for peers that cannot be reached directly. Runs until interrupted
+
+Usage: fract relay start [OPTIONS]
+
+Options:
+      --listen <LISTEN>
+          Multiaddresses to listen on [default: /ip4/0.0.0.0/tcp/4600 /ip4/0.0.0.0/udp/4600/quic-v1 /ip6/::/tcp/4600 /ip6/::/udp/4600/quic-v1]
+      --bootstrap <BOOTSTRAP>
+          Other nodes to join
+      --external <EXTERNAL>
+          Public addresses of this node
+      --network-key <NETWORK_KEY>
+          The key of a private network (64 hex characters) [env: FRACT_NETWORK_KEY]
+      --max-reservations <MAX_RESERVATIONS>
+          Peers that may be reachable through this relay at once [default: 64]
+      --max-circuits <MAX_CIRCUITS>
+          Connections carried at once [default: 64]
+      --max-circuit-mb <MAX_CIRCUIT_MB>
+          MiB a carried connection may move before it is cut [default: 64]
+      --max-circuits-per-peer <MAX_CIRCUITS_PER_PEER>
+          Connections carried at once for any one peer [default: 16]
+      --max-circuit-secs <MAX_CIRCUIT_SECS>
+          Seconds a carried connection may last [default: 3600]
+```
+
+## fract verify
+
+```text
+Check a host's GPU against what it advertises, with a short paid job
+
+Usage: fract verify [OPTIONS]
+
+Options:
+      --alloc-mib <ALLOC_MIB>        MiB of GPU memory the probe allocates [default: 1024]
+      --gpu <GPU>                    GPU model, e.g. RTX-5090
+      --min-vram <MIN_VRAM>          Smallest VRAM per GPU, e.g. 24GB
+      --gpus <GPUS>                  Number of GPUs
+      --cpu <CPU>                    CPU threads wanted
+      --ram <RAM>                    Memory wanted, e.g. 16GB
+      --disk <DISK>                  Disk wanted, e.g. 20GB
+      --max-duration <MAX_DURATION>  Longest the job may run; it also sets the most you can be charged [default: 1h]
+      --currency <CURRENCY>          Currency to pay with (a connected wallet)
+      --mode <MODE>                  channel (escrow) or prepaid [possible values: channel, prepaid]
+      --fixed                        Buy the host's fixed whole-job price
+      --provider <PROVIDER>          Use this host: its name, or the end of its id
+      --peer <PEER>                  Host address to dial directly (repeatable)
+      --sort <SORT>                  cheapest, fastest, best-value, latency or reputation
+      --budget <BUDGET>              Refuse quotes above this, e.g. "5" (reference currency) or "0.1 SOL"
+  -y, --yes                          Accept the quote without asking
+      --quote-only                   Show the quote and stop
+      --out <OUT>                    Where results are written [default: fract-results]
+      --security <SECURITY>          Lowest isolation to accept: trusted, restricted or isolated
+      --network                      Ask for network access inside the sandbox
+      --retry <RETRY>                Try another host this many times if one fails [default: 1]
+      --wait <WAIT>                  Seconds to look for hosts [default: 5]
 ```
 
 ## fract node
@@ -67,10 +211,11 @@ Run until interrupted
 Usage: fract node run [OPTIONS]
 
 Options:
-      --listen <LISTEN>        Multiaddresses to listen on [default: /ip4/0.0.0.0/tcp/4600 /ip4/0.0.0.0/udp/4600/quic-v1]
-      --bootstrap <BOOTSTRAP>  Other nodes to join
-      --relay                  Relay traffic for peers behind NAT
-      --external <EXTERNAL>    Public addresses of this node
+      --listen <LISTEN>            Multiaddresses to listen on [default: /ip4/0.0.0.0/tcp/4600 /ip4/0.0.0.0/udp/4600/quic-v1 /ip6/::/tcp/4600 /ip6/::/udp/4600/quic-v1]
+      --bootstrap <BOOTSTRAP>      Other nodes to join
+      --external <EXTERNAL>        Public addresses of this node
+      --network-key <NETWORK_KEY>  The key of a private network (64 hex characters) [env: FRACT_NETWORK_KEY]
+      --relay                      Relay traffic for peers behind NAT
 ```
 
 ## fract host
@@ -89,6 +234,7 @@ Commands:
   earnings   Totals earned per currency
   payments   Each job's settlement, including any you must send yourself
   pricing    Current prices, converted into each accepted currency
+  security   How jobs are kept away from the rest of this machine
   jobs       Jobs this host has taken
   approve    Approve a job waiting for you
   reject     Turn down a job waiting for you
@@ -130,7 +276,7 @@ Options:
       --workloads <WORKLOADS>
           Comma-separated: blender, python, batch, container, inference
       --sandbox <SANDBOX>
-          auto, bwrap, docker or podman
+          auto, bwrap, docker, podman or vm
       --allow-image <ALLOW_IMAGE>
           Container images clients may run (repeatable)
       --python-image <PYTHON_IMAGE>
@@ -151,6 +297,16 @@ Options:
           Suspend jobs above this GPU temperature (C)
       --public <PUBLIC>
           Advertise to everyone (false: allow list only) [possible values: true, false]
+      --security <SECURITY>
+          trusted, restricted or isolated
+      --public-gpu <PUBLIC_GPU>
+          Under restricted, let clients you have not listed use the GPU [possible values: true, false]
+      --network-key <NETWORK_KEY>
+          The key of a private network (64 hex characters), or "none"
+      --auto-relay <AUTO_RELAY>
+          Behind NAT, find relays without being told one [possible values: true, false]
+      --relay-server <RELAY_SERVER>
+          Carry traffic for other peers [possible values: true, false]
       --manual-approval <MANUAL_APPROVAL>
           Approve each job by hand [possible values: true, false]
       --allow-client <ALLOW_CLIENT>
@@ -238,6 +394,48 @@ Current prices, converted into each accepted currency
 
 Usage: fract host pricing [OPTIONS]
 
+```
+
+## fract host security
+
+```text
+How jobs are kept away from the rest of this machine
+
+Usage: fract host security [OPTIONS] <COMMAND>
+
+Commands:
+  status     The profile in force, what it promises and whether this machine can keep it
+  configure  Choose a profile; for `isolated`, also build the virtual machine images
+
+```
+
+## fract host security status
+
+```text
+The profile in force, what it promises and whether this machine can keep it
+
+Usage: fract host security status [OPTIONS]
+
+```
+
+## fract host security configure
+
+```text
+Choose a profile; for `isolated`, also build the virtual machine images
+
+Usage: fract host security configure [OPTIONS]
+
+Options:
+      --profile <PROFILE>
+          trusted, restricted or isolated
+      --public-gpu <PUBLIC_GPU>
+          Under restricted, let clients you have not listed use the GPU [possible values: true, false]
+      --memory-reserve <MEMORY_RESERVE>
+          Memory to keep free of jobs, e.g. 16GB
+      --image <IMAGE>
+          Another image to build a virtual machine from (repeatable)
+      --engine <ENGINE>
+          Container runtime used to build images: podman or docker
 ```
 
 ## fract host jobs
@@ -425,6 +623,8 @@ Options:
           Lowest score from your own history (0-100)
       --peer <PEER>
           Also ask this address directly (repeatable)
+      --security <SECURITY>
+          Lowest isolation to accept: trusted, restricted or isolated
       --wait <WAIT>
           Seconds to look for hosts [default: 5]
 ```
@@ -478,6 +678,7 @@ Options:
   -y, --yes                          Accept the quote without asking
       --quote-only                   Show the quote and stop
       --out <OUT>                    Where results are written [default: fract-results]
+      --security <SECURITY>          Lowest isolation to accept: trusted, restricted or isolated
       --network                      Ask for network access inside the sandbox
       --retry <RETRY>                Try another host this many times if one fails [default: 1]
       --wait <WAIT>                  Seconds to look for hosts [default: 5]
@@ -513,6 +714,7 @@ Options:
   -y, --yes                          Accept the quote without asking
       --quote-only                   Show the quote and stop
       --out <OUT>                    Where results are written [default: fract-results]
+      --security <SECURITY>          Lowest isolation to accept: trusted, restricted or isolated
       --network                      Ask for network access inside the sandbox
       --retry <RETRY>                Try another host this many times if one fails [default: 1]
       --wait <WAIT>                  Seconds to look for hosts [default: 5]
@@ -548,6 +750,7 @@ Options:
   -y, --yes                          Accept the quote without asking
       --quote-only                   Show the quote and stop
       --out <OUT>                    Where results are written [default: fract-results]
+      --security <SECURITY>          Lowest isolation to accept: trusted, restricted or isolated
       --network                      Ask for network access inside the sandbox
       --retry <RETRY>                Try another host this many times if one fails [default: 1]
       --wait <WAIT>                  Seconds to look for hosts [default: 5]
@@ -582,6 +785,7 @@ Options:
   -y, --yes                          Accept the quote without asking
       --quote-only                   Show the quote and stop
       --out <OUT>                    Where results are written [default: fract-results]
+      --security <SECURITY>          Lowest isolation to accept: trusted, restricted or isolated
       --network                      Ask for network access inside the sandbox
       --retry <RETRY>                Try another host this many times if one fails [default: 1]
       --wait <WAIT>                  Seconds to look for hosts [default: 5]
@@ -617,6 +821,7 @@ Options:
   -y, --yes                          Accept the quote without asking
       --quote-only                   Show the quote and stop
       --out <OUT>                    Where results are written [default: fract-results]
+      --security <SECURITY>          Lowest isolation to accept: trusted, restricted or isolated
       --network                      Ask for network access inside the sandbox
       --retry <RETRY>                Try another host this many times if one fails [default: 1]
       --wait <WAIT>                  Seconds to look for hosts [default: 5]
