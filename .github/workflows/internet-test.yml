@@ -32,9 +32,9 @@ jobs:
           sudo loginctl enable-linger "$USER"
           sudo systemctl start "user@$(id -u).service"
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
-          curl -sSfL -o bore.tgz https://github.com/ekzhang/bore/releases/download/v0.6.0/bore-v0.6.0-x86_64-unknown-linux-musl.tar.gz
-          echo "e484d1e3acba77169b773f31a5bfb34192d4b660f44a094a658a2522cd2270f7  bore.tgz" | sha256sum -c
-          tar xzf bore.tgz
+          curl -sSfL -o cloudflared https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-linux-amd64
+          echo "758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2  cloudflared" | sha256sum -c
+          chmod +x cloudflared
       - run: cargo build --release --locked -p fract-cli
       - name: Start the host
         env:
@@ -42,7 +42,7 @@ jobs:
         run: |
           client="${CLIENT:-$(cat .github/internet-test.client)}"
           [[ "$client" =~ ^12D3KooW[1-9A-HJ-NP-Za-km-z]{44}$ ]]
-          python3 scripts/internet_test.py host-start --client "$client" --bore "$PWD/bore" --net net.json
+          python3 scripts/internet_test.py host-start --client "$client" --cloudflared "$PWD/cloudflared" --net net.json
       - uses: actions/upload-artifact@v4
         with:
           name: net

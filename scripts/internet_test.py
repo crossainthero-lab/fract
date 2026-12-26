@@ -2,25 +2,31 @@
 """FRACT between two machines on separate networks, across the public internet.
 
 The host is a temporary machine (a CI runner, behind its provider's NAT) and
-the client is yours, behind your router. Neither opens a port. The runner also
-runs two FRACT relay/bootstrap nodes, each published through the independently
-run TCP tunnel bore.pub, and asks a public IPFS node for a third relay.
+the client is yours, behind your router. Neither opens a port.
+
+The runner also runs two FRACT relay/bootstrap nodes and a mock chain. They are
+reached through Cloudflare quick tunnels, which need no account: the client maps
+each back to the same local port, so one address works on both machines. Those
+nodes therefore see every connection as local and cannot help with hole punching.
+That is left to a public IPFS node, which also serves as a third relay.
 Mock money only; the host serves one client id and everything stops by itself.
 
     client:  python3 scripts/internet_test.py id            # prints a client id
-    runner:  python3 scripts/internet_test.py host-start --client <id>
+    runner:  python3 scripts/internet_test.py host-start --client <id> --cloudflared ./cloudflared
              python3 scripts/internet_test.py host-wait
-    client:  python3 scripts/internet_test.py client --net net.json
+    client:  python3 scripts/internet_test.py client --net net.json --cloudflared ./cloudflared
 
 Addresses are never printed: CI logs may be public.
 """
 
 import argparse
+import atexit
 import json
 import os
 import re
 import secrets
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -82,26 +88,29 @@ class Home:
 def host_start(args, home):
     pids = {}
 
-    def tunnel(name, port):
-        p = home.spawn(name, [args.bore, "local", str(port), "--to", args.tunnel_host])
-        pids[name] = p.pid
-        return int(home.wait_line(name, r"listening at [\w.-]+:(\d+)"))
+    tunnels = {}
 
-    chain_public = tunnel("tunnel-chain", 9999)
+    def tunnel(name, port):
+        """Publish a local port. The client maps the same port back to it."""
+        if args.cloudflared:
+            p = home.spawn(name, [args.cloudflared, "tunnel", "--no-autoupdate", "--url", f"tcp://127.0.0.1:{port}"])
+            pids[name] = p.pid
+            tunnels[port] = home.wait_line(name, r"https://([\w-]+\.trycloudflare\.com)")
+            home.wait_line(name, r"Registered tunnel connection")
+
+    tunnel("tunnel-chain", 9999)
     pids["chain"] = home.spawn("chain", home.argv("chain", ["dev", "mockchain", "--listen", "127.0.0.1:9999"])).pid
     home.wait_line("chain", "Mock chain on")
 
     relays, local = {}, {}
     for name, port in (("relay-a", 4600), ("relay-b", 4601)):
-        public = tunnel(f"tunnel-{name}", port)
-        argv = ["relay", "start", "--listen", f"/ip4/127.0.0.1/tcp/{port}",
-                "--external", f"/dns4/{args.tunnel_host}/tcp/{public}"]
+        tunnel(f"tunnel-{name}", port)
+        argv = ["relay", "start", "--listen", f"/ip4/127.0.0.1/tcp/{port}", "--external", f"/ip4/127.0.0.1/tcp/{port}"]
         if local:
             argv += ["--bootstrap", local["relay-a"]]
         pids[name] = home.spawn(name, home.argv(name, argv)).pid
         line = home.wait_line(name, r"^(/ip4/127\.0\.0\.1/tcp/\S+/p2p/\S+)$")
-        local[name] = line
-        relays[name] = f"/dns4/{args.tunnel_host}/tcp/{public}/p2p/{line.rsplit('/', 1)[1]}"
+        local[name] = relays[name] = line
 
     public_args = ["--bootstrap", args.public_relay] if args.public_relay else []
     public_args += [a for r in [*relays.values(), args.public_relay] if r for a in ("--relay", r)]
@@ -130,9 +139,11 @@ def host_start(args, home):
     started = int(time.time())
     net = {
         "host_id": host_id,
-        "chain": f"tcp://{args.tunnel_host}:{chain_public}",
+        "chain": "tcp://127.0.0.1:9999",
+        "tunnels": tunnels,
         "bootstrap": relays["relay-a"],
         "relay_a": f"{relays['relay-a']}/p2p-circuit/p2p/{host_id}",
+        "public_node": args.public_relay,
         "public": f"{args.public_relay}/p2p-circuit/p2p/{host_id}" if public_reserved else None,
         "first_relay_stops_at": started + FIRST_RELAY_SECS,
         "host_stops_at": started + HOST_SECS,
@@ -154,8 +165,9 @@ def host_wait(args, home):
     pids = json.loads((home.base / "pids.json").read_text())
     try:
         time.sleep(max(0, net["first_relay_stops_at"] - time.time()))
-        stop(pids["relay-a"])
-        stop(pids["tunnel-relay-a"])
+        for name in ("relay-a", "tunnel-relay-a"):
+            if name in pids:
+                stop(pids[name])
         print("the first relay and bootstrap node is now gone", flush=True)
         time.sleep(max(0, net["host_stops_at"] - time.time()))
         s = home.run("host", "host", "status", ok=False).data or {}
@@ -185,10 +197,22 @@ def client(args, home):
             report[name] = {"ok": False, "result": redact(str(e))[:700], "secs": round(time.time() - started, 1)}
         print(name, json.dumps(report[name]), flush=True)
 
+    for port, name in net["tunnels"].items():
+        for _ in range(40):  # a new tunnel's name takes a moment to appear
+            try:
+                socket.getaddrinfo(name, 443)
+                break
+            except OSError:
+                time.sleep(3)
+        p = home.spawn(f"access-{port}", [args.cloudflared, "access", "tcp", "--hostname", name,
+                                          "--url", f"127.0.0.1:{port}"])
+        atexit.register(stop, p.pid)
+    time.sleep(5)
+    public = [net["public_node"]] if net["public_node"] else []
     home.run("client", "init", "--bootstrap", net["bootstrap"])
     cfg = home.base / "client" / "client.toml"
     text = cfg.read_text().replace("mdns = true", "mdns = false")
-    cfg.write_text(re.sub(r"bootstrap = \[.*?\]", f'bootstrap = ["{net["bootstrap"]}"]', text, flags=re.S))
+    cfg.write_text(re.sub(r"bootstrap = \[.*?\]", f"bootstrap = {json.dumps([net['bootstrap'], *public])}", text, flags=re.S))
     for stale in ("client/client/peers.json",):
         (home.base / stale).unlink(missing_ok=True)
     home.run("client", "dev", "mock-wallet", "--rpc", net["chain"], "--fund", "100")
@@ -280,8 +304,7 @@ def main():
     ap.add_argument("--dir", default=str(Path(tempfile.gettempdir()) / "fract-internet"))
     ap.add_argument("--net", default="net.json")
     ap.add_argument("--client", help="the only client id the host will serve")
-    ap.add_argument("--bore", default="bore")
-    ap.add_argument("--tunnel-host", default="bore.pub")
+    ap.add_argument("--cloudflared", default="", help="path to cloudflared; empty for a test on one machine")
     ap.add_argument("--public-relay", default=PUBLIC_RELAY, help="an independently run relay; empty for none")
     ap.add_argument("--report", default="internet-report.json")
     args = ap.parse_args()
