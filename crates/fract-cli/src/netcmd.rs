@@ -76,13 +76,13 @@ pub struct RelayArgs {
     #[arg(long, default_value_t = 64)]
     pub max_reservations: usize,
     /// Connections carried at once.
-    #[arg(long, default_value_t = 32)]
+    #[arg(long, default_value_t = 64)]
     pub max_circuits: usize,
     /// MiB a carried connection may move before it is cut.
     #[arg(long, default_value_t = 64)]
     pub max_circuit_mb: u64,
     /// Connections carried at once for any one peer.
-    #[arg(long, default_value_t = 4)]
+    #[arg(long, default_value_t = 16)]
     pub max_circuits_per_peer: usize,
     /// Seconds a carried connection may last.
     #[arg(long, default_value_t = 3600)]

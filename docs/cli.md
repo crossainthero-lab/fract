@@ -150,11 +150,11 @@ Options:
       --max-reservations <MAX_RESERVATIONS>
           Peers that may be reachable through this relay at once [default: 64]
       --max-circuits <MAX_CIRCUITS>
-          Connections carried at once [default: 32]
+          Connections carried at once [default: 64]
       --max-circuit-mb <MAX_CIRCUIT_MB>
           MiB a carried connection may move before it is cut [default: 64]
       --max-circuits-per-peer <MAX_CIRCUITS_PER_PEER>
-          Connections carried at once for any one peer [default: 4]
+          Connections carried at once for any one peer [default: 16]
       --max-circuit-secs <MAX_CIRCUIT_SECS>
           Seconds a carried connection may last [default: 3600]
 ```

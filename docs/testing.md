@@ -6,7 +6,7 @@ As of 26 December 2026, on Linux x86_64 (i9-11900F, 32 GB, RTX 4060 Ti) unless s
 
 `cargo test --workspace` covers signing, money, pricing, the sandbox, discovery across several nodes (including losing both bootstrap nodes and reaching a relay-only host), rejection of forged and expired advertisements, and each payment adapter against its development chain. One test, against the public Solana devnet, is skipped: the faucet refused requests.
 
-CI runs less than this. It has no Bitcoin, Litecoin, Solana or Monero binaries, so for payments it tests only the mock chain, ETH and an ERC-20 token, it skips the Blender and inference scenarios, and it has no GPU. The other chains, those scenarios and everything on the GPU were run by hand.
+CI runs on x86_64 and ARM64. It runs less than this: it has no Bitcoin, Litecoin, Solana or Monero binaries, so for payments it tests only the mock chain, ETH and an ERC-20 token, it skips the Blender and inference scenarios, and it has no GPU. The other chains, those scenarios and everything on the GPU were run by hand.
 
 ## Test programs
 
@@ -19,7 +19,7 @@ Run these from the repository root. Each starts its own hosts, clients and mock 
 | `scripts/e2e_gpu.py` | `[--sandbox bwrap\|podman] [--blender-path PATH] [--ollama-url URL] [--model NAME] [--only a,b] [--report FILE]` | Paid jobs on a real NVIDIA GPU. Each job must appear on the card as its own process. `--report` writes the measurements as JSON. Remote client: `--client-ssh "ssh HOST" --client-bin PATH --listen-ip ADDRESS`. |
 | `scripts/adversarial.py` | `--backend bwrap\|podman\|vm [--only a,b]` | Hostile jobs against a throwaway host on this machine. `podman` needs rootless Podman and `python:3.13-alpine`. `vm` needs KVM, QEMU, Podman or Docker, and the same image. Passing shows that these attacks fail, not that no attack works. |
 | `scripts/natlab.py` | `[--only a,b]` | A small internet in network namespaces: two public relays, and a host and a client, each behind its own NAT router. "cone" and "symmetric" NAT are modelled. Needs Linux, iproute2, iptables, bubblewrap, systemd user scopes, and rootless Podman or unprivileged user namespaces. It is a model, not evidence about any real router. |
-| `scripts/internet_test.py` | `id`, `host-start --client ID`, `host-wait`, `client --net FILE` | Two machines on separate networks, neither opening a port. The host is a temporary CI runner, and the client is yours. `--bore` names the `bore` binary, `--public-relay` names an independent relay (empty for none), and `--report` names the output. Addresses are never printed. |
+| `scripts/internet_test.py` | `id`, `host-start --client ID`, `host-wait`, `client --net FILE` | Two machines on separate networks, neither opening a port. The host is a temporary CI runner, and the client is yours. `--cloudflared` names the `cloudflared` binary used to reach the runner's nodes (empty on one machine), `--public-relay` names an independently run node (empty for none), and `--report` names the output. Addresses are never printed. |
 
 The internet test runs from `.github/workflows/internet-test.yml`. It starts only from the Actions tab, with the client id as input, or on a push to the `internet-test` branch. The run is temporary: the first relay stops after `FRACT_FIRST_RELAY_SECS` (default 600), and the host after `FRACT_HOST_SECS` (default 1080). For a run, the client first runs `internet_test.py id`, then `client --net net.json` with the file the runner produced.
 
@@ -50,6 +50,8 @@ A bootstrap node, a mock chain, several hosts and clients as separate processes.
 Runs in CI. Five checks passed: a paid Python job; a batch job with input files; a container running as an ordinary user with no capabilities, no network, a read-only root and a memory limit; refusal of an image the host does not allow; and removal of the container on cancel. CPU only.
 
 ## Real GPU (`scripts/e2e_gpu.py`)
+
+Re-run on 26 December with the 0.2.0 sandbox rules on the desktop alone: `fract verify`, the CUDA job in bubblewrap and in rootless Podman, cancellation, the time limit and stopping the host all passed. The table below is from the earlier run with a second machine.
 
 The host ran on the desktop's RTX 4060 Ti (driver 595.112.07). The client ran on a DGX Spark, which found it by local network discovery; the mock chain was reached through an SSH tunnel. GPU memory and utilisation were read from `nvidia-smi` and attributed to the job's own processes.
 
@@ -82,20 +84,33 @@ One paid job per currency through the `fract` command. The client was killed whi
 
 The prepaid hosts received more than was owed: that is the instalment paid ahead, which is not returned automatically.
 
+## Sandboxes under attack (`scripts/adversarial.py`)
+
+Thirteen hostile-job scenarios per sandbox, all passing on the desktop and in CI:
+
+| Sandbox | x86_64 | ARM64 |
+|---|---|---|
+| bubblewrap | 13 | 13 (CI runner) |
+| rootless Podman | 13 | 13 (CI runner) |
+| QEMU/KVM virtual machine | 13 | 4, emulated: the runner has no KVM |
+
+What they try and what they found is in [security.md](security.md).
+
+## NAT lab (`scripts/natlab.py`)
+
+Eight scenarios, passing on x86_64 and ARM64: detection of NAT, hole punching between two cone NATs, a paid job, relaying between two symmetric NATs, a 90 MiB transfer resumed across 64 MiB relay circuits, loss of the only configured bootstrap node, a 75 second partition and a relay restart. This is a model of routers, not evidence about real ones.
+
 ## DGX Spark (aarch64)
 
-The machine was busy with other work (about 9 GB of 122 GB free, swap full), so the test was kept small. It ran the client only, in a systemd user scope capped at 512 MB; the host and mock chain ran on a second machine, reached through an SSH tunnel.
+The Spark served paid jobs to the desktop over the LAN. See [spark.md](spark.md).
 
-- The statically linked aarch64 binary ran, and `fract host hardware` detected the GB10 with its shared memory.
-- The client paid for a Python job and a batch job, received the results and saw both settle.
-- Peak client memory: 36 MB. No GPU was used.
-- Afterwards no `fract` process or file remained, and memory and swap use were unchanged.
+## Across the internet (`scripts/internet_test.py`)
 
-On 26 December the Spark was the remote client for the GPU tests above. Jobs have **not** been executed on the Spark itself: bubblewrap is blocked there by AppArmor, and containers were not run on that machine.
+INTERNET_RESULTS
 
 ## Not tested
 
-More than one real GPU; NAT traversal between real networks; public testnets; OpenAI-compatible servers; Docker with a GPU; power limits and temperature suspension on real hardware; large files; many simultaneous clients.
+A hole punched through real routers; reaching a DGX Spark from another network; virtual machines on ARM64 hardware; more than one real GPU; public testnets; OpenAI-compatible servers beyond a small local `llama-server`; power limits and temperature suspension on real hardware; very large files; many simultaneous clients; denial of service under load.
 
 ## Security review
 

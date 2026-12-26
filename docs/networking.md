@@ -135,10 +135,10 @@ AutoNAT asks peers it has identified whether they can dial it back. The first ch
 | Limit | Default | Bounds |
 | --- | --- | --- |
 | `max_reservations` | 64 | Peers that may hold a reservation at once |
-| `max_circuits` | 32 | Relayed connections carried at once, in total |
+| `max_circuits` | 64 | Relayed connections carried at once, in total |
 | `max_circuit_secs` | 3600 | Lifetime of one relayed connection |
 | `max_circuit_mb` | 64 | Data moved on one relayed connection, in MiB |
-| `max_circuits_per_peer` | 4 | Relayed connections carried at once, for each peer (`--max-circuits-per-peer`) |
+| `max_circuits_per_peer` | 16 | Relayed connections carried at once, for each peer (`--max-circuits-per-peer`) |
 | reservation length | 1 hour | How long a reservation lasts (libp2p default) |
 | reservations per peer | 4 | Reservations one peer may hold (libp2p default) |
 | circuit rate | per peer: 120 at once, then one every 2 s; per IP: 240, then one a second | Relayed connections requested |

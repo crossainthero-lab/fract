@@ -66,8 +66,8 @@ impl Default for RelayLimits {
     fn default() -> Self {
         Self {
             max_reservations: 64,
-            max_circuits: 32,
-            max_circuits_per_peer: 4,
+            max_circuits: 64,
+            max_circuits_per_peer: 16,
             max_circuit_secs: 3600,
             max_circuit_mb: 64,
         }
