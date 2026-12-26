@@ -76,9 +76,14 @@ pub fn build(engine: &str, dir: &Path, images: &[String], progress: &dyn Fn(&str
     let init = dir.join("guest-init.sh");
     std::fs::write(&init, GUEST_INIT)?;
 
+    // A local tag can point at another architecture's image, and a guest built
+    // from it cannot boot here.
+    let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "amd64" };
+    let platform = format!("--platform=linux/{arch}");
+
     progress("guest kernel and initramfs");
     let mut child = Command::new(engine)
-        .args(["run", "--rm", "-i", "--volume"])
+        .args(["run", &platform, "--rm", "-i", "--volume"])
         .arg(format!("{}:/out", dir.display()))
         .arg("--volume")
         .arg(format!("{}:/guest-init.sh:ro", init.display()))
@@ -100,15 +105,14 @@ pub fn build(engine: &str, dir: &Path, images: &[String], progress: &dyn Fn(&str
         ensure!(!image.starts_with('-'), "invalid image name {image:?}");
         progress(&format!("root image from {image}"));
         let present = Command::new(engine)
-            .args(["image", "inspect", image])
-            .stdout(Stdio::null())
+            .args(["image", "inspect", "--format", "{{.Architecture}}", image])
             .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
+            .output()
+            .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == arch);
         if !present {
-            run(Command::new(engine).args(["pull", "--quiet", image]), "pulling the image")?;
+            run(Command::new(engine).args(["pull", &platform, "--quiet", image]), "pulling the image")?;
         }
-        let out = Command::new(engine).args(["create", image, "true"]).output()?;
+        let out = Command::new(engine).args(["create", &platform, image, "true"]).output()?;
         ensure!(out.status.success(), "cannot create a container from {image}");
         let cid = String::from_utf8_lossy(&out.stdout).trim().to_string();
         let target = rootfs_path(&dir, image);
@@ -122,7 +126,7 @@ pub fn build(engine: &str, dir: &Path, images: &[String], progress: &dyn Fn(&str
                 "apk add --no-cache squashfs-tools >/dev/null && sqfstar -quiet -no-progress /out/{name} && chmod 644 /out/{name}"
             );
             let packed = Command::new(engine)
-                .args(["run", "--rm", "-i", "--volume"])
+                .args(["run", &platform, "--rm", "-i", "--volume"])
                 .arg(format!("{}:/out", dir.join("rootfs").display()))
                 .args([BUILDER_IMAGE, "sh", "-c", &script])
                 .stdin(Stdio::from(tar))
