@@ -922,6 +922,14 @@ impl Task {
                     self.find_relays();
                 }
             }
+            // A peer whose address changed leaves a dead connection behind, and a
+            // relay would go on sending clients down it.
+            SwarmEvent::Behaviour(BehaviourEvent::Ping(ping::Event { connection, result: Err(e), .. }))
+                if !matches!(e, ping::Failure::Unsupported) =>
+            {
+                tracing::debug!("closing a connection that stopped answering: {e}");
+                self.swarm.close_connection(connection);
+            }
             SwarmEvent::Behaviour(BehaviourEvent::Autonat(autonat::Event::StatusChanged { new, .. })) => {
                 tracing::debug!("reachability: {new:?}");
                 if matches!(new, autonat::NatStatus::Private) {

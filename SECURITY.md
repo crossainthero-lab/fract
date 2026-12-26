@@ -12,18 +12,17 @@ Every peer, workload and host is untrusted. A host runs code it did not write; a
 
 ## What protects a host
 
-- Jobs run in bubblewrap with no network, a private filesystem view, no user namespaces, no capabilities, a seccomp filter, and cgroup limits on CPU, memory and processes; or in a container with no capabilities and no network unless you set `allow_network`, and a read-only root.
-- A job sees its own directory and, read-only, the system programs it needs. It cannot see your home directory, keys, wallets or the Docker socket.
+A security profile, which the host must be able to meet or it takes no work. The default, `restricted`, runs jobs unprivileged, without network, in bubblewrap or a rootless container with limits; `isolated` gives each job its own virtual machine. What each does and does not guarantee, and what testing found, is in [docs/security.md](docs/security.md).
+
 - Inputs must match agreed sizes and hashes. Paths are validated; output collection ignores symlinks.
 - Requests are rate limited, job requests are accepted only from their own client, and quotes, transfers and unpaid reservations are bounded.
 
 ## What does not
 
-- **A sandbox is not a virtual machine.** A kernel or driver vulnerability can let a job out. GPU jobs reach the NVIDIA kernel driver directly. For hostile code, run the host in a VM or on a machine used for nothing else.
-- **Without systemd user scopes**, bubblewrap cannot limit CPU or memory. The host warns at start.
-- **GPU containers have a writable root.** NVIDIA's container hooks need it. The job runs as an ordinary user, the world-writable directories are small temporary filesystems, and the container is deleted afterwards.
+- **A sandbox is not a virtual machine.** A kernel or driver vulnerability can let a job out. GPU jobs reach the NVIDIA kernel driver directly, under every profile that allows a GPU.
+- **GPU containers have a writable root**, which NVIDIA's container hooks need. The container is deleted afterwards.
 - **GPU memory is not wiped** by FRACT between jobs.
-- **Docker** access is equivalent to root on many systems, and the host process has it. Rootless Podman avoids that.
+- **The host process has your user's access**, including to a rootless container engine.
 - **Identities are free.** Allow and block lists and reputation do not stop someone who makes new keys. Unpaid reservations are limited per identity, so many identities can still occupy a public host's slots.
 - **Clients can waste a host's time** within the payment window before the host pauses the job.
 

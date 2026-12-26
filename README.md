@@ -2,7 +2,7 @@
 
 Rent out the computer you own, or rent time on someone else's. FRACT is a peer-to-peer compute marketplace: hosts set their own prices, clients pay them directly in cryptocurrency, and no server, account or platform fee sits in between.
 
-**This is early software.** It passes its tests against local development chains. It has not been run on any public testnet or mainnet, the Ethereum contract and the sandbox have not been audited, and there is no public network to join yet. Do not use real money.
+**This is early software, at 0.2.0 development pre-release.** It passes its tests against local development chains. It has not been run on any public testnet or mainnet, nothing in it has been independently audited, and there is no public network to join yet. Do not use real money, and do not rent a machine that matters to strangers.
 
 ## How it works
 
@@ -30,7 +30,7 @@ Payment goes from the client's wallet to the host's. FRACT holds no funds and ne
 
 ## Install
 
-Linux, with a current Rust toolchain (tested with 1.97) and [bubblewrap](https://github.com/containers/bubblewrap) (`apt install bubblewrap`), Docker or Podman to run jobs.
+Linux, with a current Rust toolchain (tested with 1.97). To host, you also need [bubblewrap](https://github.com/containers/bubblewrap) (`apt install bubblewrap`), rootless Docker or Podman, or QEMU with KVM.
 
 ```sh
 git clone https://github.com/crossainthero-lab/fract
@@ -82,6 +82,22 @@ fract host start --detach
 
 You decide which GPUs are offered, what they cost, which currencies you take, when they are available, what may run and who may rent. See [docs/hosting.md](docs/hosting.md).
 
+## How jobs are kept apart
+
+A host picks a profile: `trusted` (people you know), `restricted` (the default: an unprivileged sandbox or rootless container with no network) or `isolated` (one virtual machine per job, without a GPU). If the machine cannot meet the profile, the host takes no work. GPU jobs share the NVIDIA driver with the host, so a GPU is offered only to clients you list unless you say otherwise. See [docs/security.md](docs/security.md).
+
+## Running your own network
+
+There is no FRACT server. Point nodes at any bootstrap node you or someone else runs, run a relay for hosts behind NAT, or keep a private network with a shared key.
+
+```sh
+fract relay start                          # a bootstrap node and relay, with limits
+fract network bootstrap add <address>      # join through it
+fract network diagnostics                  # how this machine is reached
+```
+
+See [docs/networking.md](docs/networking.md) and [docs/relays.md](docs/relays.md).
+
 ## Rent compute
 
 ```sh
@@ -109,24 +125,26 @@ Escrow and prepaid are not equally safe. [docs/payments.md](docs/payments.md) se
 ## Status
 
 **Works, and covered by tests**
-- Discovery without a central server: Kademlia, gossip, local network, cached peers
+- Discovery without a central server: Kademlia, gossip, local network, peer exchange, remembered peers
+- Relays and hole punching, in a lab of network namespaces; relayed jobs between two real networks
 - Signed quotes, metered and fixed prices, discounts, schedules, fiat pricing from several rate sources
-- Python, batch, Blender and Ollama jobs in a bubblewrap sandbox; frames split across hosts
-- Python, batch and container jobs in Docker (CPU); CUDA jobs in rootless Podman
-- CUDA, Blender and Ollama jobs on a real NVIDIA GPU, rented from a second machine
-- Payment, cancellation, refunds, and recovery after a client or host restarts
+- Python, batch, Blender and inference jobs; frames split across hosts
+- Jobs in bubblewrap, rootless Docker or Podman, or a QEMU/KVM virtual machine
+- CUDA jobs on an RTX 4060 Ti and on a [DGX Spark](docs/spark.md)
+- Payment, cancellation, refunds, resumed transfers, and recovery after a client or host restarts
 - Private hosts, allow and block lists, manual approval
 
 **Written but not proven**
-- GPUs in Docker, renders in containers, and hosts with more than one real GPU
-- Relaying and hole punching: tested on one machine, not across real NATs
+- Hole punching across real routers: it has not yet succeeded outside the lab
+- Virtual machines on ARM64 hardware (tested under emulation only)
+- Hosts with more than one real GPU
 - Public testnets (sepolia, signet, devnet, stagenet): no transaction has been sent on any of them
-- OpenAI-compatible inference servers
 - GPU power limits and temperature suspension
 
 **Not built**
 - Renting a fraction of a GPU
 - Payment channels for SOL and XMR; multisignature and milestone escrow
+- Proof that a result is correct, or that a host cannot read your data
 - Reputation that resists fake identities (ratings are shown, never scored)
 - A graphical interface, and hosting on Windows or macOS
 
@@ -135,6 +153,10 @@ Escrow and prepaid are not equally safe. [docs/payments.md](docs/payments.md) se
 - [Hosting](docs/hosting.md)
 - [Renting](docs/renting.md)
 - [Command reference](docs/cli.md)
+- [Security architecture](docs/security.md)
+- [Networking](docs/networking.md) and [running relays](docs/relays.md)
+- [DGX Spark](docs/spark.md)
+- [GPU isolation options](docs/virtualisation.md)
 - [Pricing](docs/pricing.md)
 - [Payments](docs/payments.md)
 - [Architecture](docs/architecture.md)

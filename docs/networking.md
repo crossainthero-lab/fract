@@ -110,6 +110,8 @@ Addresses from the address book, bootstrap configuration and peer exchange are d
 
 Advertisements that pass are stored in the node's cache.
 
+**Dead connections.** A connection whose ping fails (every 15 seconds, with a 20 second timeout) is closed. A peer that changed address would otherwise leave a connection that a relay keeps using.
+
 **Partition recovery.** A node cut off from everyone uses the reconnect loop above. The DHT bootstraps again every 30 seconds. The node republishes its advertisement on the same 30 second cycle.
 
 ## NAT detection
