@@ -23,6 +23,10 @@ pub struct ClientConfig {
     pub min_reputation: Option<u32>,
     pub bootstrap: Vec<String>,
     pub mdns: bool,
+    /// 64 hex characters shared by the members of a private network.
+    pub private_key: Option<String>,
+    /// Lowest isolation to accept: trusted, restricted or isolated.
+    pub min_security: Option<String>,
     pub fx: FxConfig,
 }
 
@@ -39,6 +43,8 @@ impl Default for ClientConfig {
             min_reputation: None,
             bootstrap: vec![],
             mdns: true,
+            private_key: None,
+            min_security: None,
             fx: FxConfig::default(),
         }
     }
@@ -63,7 +69,20 @@ impl ClientConfig {
             .iter()
             .map(|a| a.parse().with_context(|| format!("bad bootstrap address {a:?}")))
             .collect::<Result<_>>()?;
-        Ok(fract_net::NetConfig { bootstrap, mdns: self.mdns, peers_file: Some(peers_file), ..Default::default() })
+        // Listening on any free port gives hole punching a socket to reuse.
+        let listen = ["/ip4/0.0.0.0/tcp/0", "/ip4/0.0.0.0/udp/0/quic-v1", "/ip6/::/tcp/0", "/ip6/::/udp/0/quic-v1"]
+            .iter()
+            .filter_map(|a| a.parse().ok())
+            .collect();
+        Ok(fract_net::NetConfig {
+            listen,
+            bootstrap,
+            client_only: true,
+            mdns: self.mdns,
+            peers_file: Some(peers_file),
+            private_key: self.private_key.as_deref().map(fract_net::parse_private_key).transpose()?,
+            ..Default::default()
+        })
     }
 
     /// The budget in the quote's asset, converted at the rate the quote itself

@@ -18,7 +18,8 @@ tokio-util.workspace = true
 rand.workspace = true
 hex.workspace = true
 sha2.workspace = true
-libp2p = { version = "0.57", features = ["tokio", "tcp", "quic", "noise", "yamux", "kad", "gossipsub", "identify", "ping", "relay", "dcutr", "autonat", "mdns", "request-response", "json", "macros", "ed25519", "dns", "serde"] }
+libc = { version = "0.2.192", default-features = false }
+libp2p = { version = "0.57", features = ["tokio", "tcp", "quic", "noise", "yamux", "kad", "gossipsub", "identify", "ping", "relay", "dcutr", "autonat", "mdns", "request-response", "json", "macros", "ed25519", "dns", "serde", "pnet"] }
 libp2p-stream = "0.5.0-alpha"
 
 [dev-dependencies]

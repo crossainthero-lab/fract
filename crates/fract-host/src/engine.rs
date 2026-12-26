@@ -122,7 +122,15 @@ impl Host {
         let data_dir = std::fs::canonicalize(&opts.data_dir)?;
         crate::control::ensure_not_running(&data_dir).await?;
 
-        let backend = Backend::detect(&cfg.sandbox)?;
+        // Fail closed: no backend that meets the profile, no host.
+        let backend = fract_exec::security::assess(
+            cfg.security.profile,
+            &cfg.sandbox,
+            cfg.public,
+            &data_dir.join("vm"),
+            &vm_images(&cfg),
+        )
+        .require()?;
         let hardware = hardware::discover(&data_dir);
         if let Some(watts) = cfg.safety.power_limit_w {
             for g in &hardware.gpus {
@@ -142,7 +150,14 @@ impl Host {
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
         let mut jobs = BTreeMap::new();
-        for mut j in JobDirs::load_all(&dirs.root) {
+        let records = JobDirs::load_all(&dirs.root);
+        // A process killed outright may have left a container or scope running.
+        let unfinished: Vec<String> = records.iter().filter(|j| !j.state.is_terminal()).map(|j| j.id.clone()).collect();
+        fract_exec::sandbox::clean_up_leftovers(&backend, &opts.key.public().to_peer_id().to_string(), &unfinished);
+        for j in &records {
+            let _ = std::fs::remove_dir_all(dirs.dir(&j.id).join("vm"));
+        }
+        for mut j in records {
             // Anything unfinished died with the previous process: the host's fault.
             if !j.state.is_terminal() {
                 j.waived = true;
@@ -168,6 +183,10 @@ impl Host {
             workloads.push(WorkloadKind::Inference);
         }
         workloads.retain(|k| allowed_by(&cfg, *k));
+        ensure!(
+            cfg.security.profile != Security::Isolated || cfg.cpu_pricing.is_some() || offers_inference(&cfg),
+            "isolated jobs run in a virtual machine without a GPU: set a price for them with --cpu-hourly"
+        );
         let info = StartInfo {
             peer_id: node.peer_id().to_string(),
             addresses: addresses.iter().map(ToString::to_string).collect(),
@@ -397,9 +416,8 @@ impl Host {
                 let _ = self.dirs.save(j);
             }
             if j.state.is_terminal() && j.ended.is_some_and(|e| now.saturating_sub(e) > keep) {
-                let work = self.dirs.work(&j.id);
-                if work.exists() {
-                    let _ = std::fs::remove_dir_all(work);
+                for part in ["work", "incoming"] {
+                    let _ = fract_exec::sandbox::remove_tree(&self.dirs.dir(&j.id).join(part));
                 }
             }
         }
@@ -412,7 +430,7 @@ impl Host {
     fn check_client(&self, cfg: &HostConfig, client: &str) -> Result<()> {
         ensure!(!cfg.clients.block.iter().any(|c| c == client), "this host does not accept your identity");
         let listed = cfg.clients.allow.iter().any(|c| c == client);
-        if !cfg.public {
+        if !cfg.public || cfg.security.profile == Security::Trusted {
             ensure!(listed, "this is a private host and your client id is not on its allow list");
         }
         if listed {
@@ -462,6 +480,39 @@ impl Host {
         None
     }
 
+    /// Free memory a job may not eat into, if this host keeps such a reserve.
+    pub(crate) fn memory_reserve(&self, cfg: &HostConfig) -> Option<u64> {
+        let unified = self.hardware.gpus.iter().any(|g| g.unified);
+        cfg.security.memory_reserve_mb.or(unified.then_some(crate::config::UNIFIED_RESERVE_MB))
+    }
+
+    /// Refuse work that would leave the rest of the machine short of memory.
+    pub(crate) fn memory_room(&self, cfg: &HostConfig, job_mb: u64) -> Result<()> {
+        let Some(reserve) = self.memory_reserve(cfg) else { return Ok(()) };
+        let memory = hardware::memory();
+        ensure!(
+            memory.available_mb >= reserve.saturating_add(job_mb),
+            "not enough free memory: {} MiB is available and {} MiB must stay free",
+            memory.available_mb,
+            reserve
+        );
+        // On shared memory, a full swap means the machine is already struggling.
+        ensure!(
+            !self.hardware.gpus.iter().any(|g| g.unified) || memory.swap_used_percent() <= 85,
+            "the host's swap is nearly full"
+        );
+        Ok(())
+    }
+
+    /// Where the GPU shares system memory, only what jobs may use counts.
+    fn usable_vram(&self, cfg: &HostConfig, g: &Gpu) -> u64 {
+        if !g.unified {
+            return g.vram_mb;
+        }
+        let reserve = self.memory_reserve(cfg).unwrap_or(0);
+        g.vram_mb.saturating_sub(reserve).min(cfg.ram_mb.unwrap_or(u64::MAX))
+    }
+
     fn accepted_assets(&self, cfg: &HostConfig, per_gpu: &[String]) -> Vec<fract_core::money::Asset> {
         let list = if per_gpu.is_empty() { &cfg.accept } else { per_gpu };
         self.wallets
@@ -484,16 +535,21 @@ impl Host {
         let cfg = self.config();
         let now = now_unix();
         let st = self.lock();
+        // Do not list a GPU that nobody reading the advertisement could rent.
+        let shows_gpus = !matches!(self.backend, Backend::Vm { .. })
+            && (cfg.security.profile != Security::Restricted
+                || cfg.security.public_gpu
+                || !cfg.clients.allow.is_empty());
         let gpus = st
             .gpus
             .iter()
-            .filter(|g| cfg.gpu_config(g.index).enabled)
+            .filter(|g| shows_gpus && cfg.gpu_config(g.index).enabled)
             .map(|g| {
                 let gc = cfg.gpu_config(g.index);
                 GpuAd {
                     index: g.index,
                     model: g.model.clone(),
-                    vram_mb: g.vram_mb,
+                    vram_mb: self.usable_vram(&cfg, g),
                     unified: g.unified,
                     busy: Self::gpu_blocked(&cfg, &st, g).is_some(),
                     rate: gc.pricing.as_ref().unwrap_or(&cfg.pricing).summary(),
@@ -528,7 +584,8 @@ impl Host {
             cpu_rate: cfg.cpu_pricing.as_ref().map(OfferPricing::summary),
             cpu_assets: cfg.cpu_pricing.as_ref().map(|_| self.accepted_assets(&cfg, &[])).unwrap_or_default(),
             workloads: self.workloads(&cfg),
-            images: if matches!(self.backend, Backend::Oci { .. }) {
+            security: Some(cfg.security.profile),
+            images: if self.backend.uses_images() {
                 cfg.images.allowed.iter().filter(|i| self.backend.has_image(i)).take(50).cloned().collect()
             } else {
                 vec![]
@@ -552,6 +609,10 @@ impl Host {
         if let Some(why) = &self.gpu_unusable {
             bail!("this host's GPUs cannot be used by jobs: {why}");
         }
+        ensure!(
+            !matches!(self.backend, Backend::Vm { .. }),
+            "this host runs jobs in virtual machines, which have no GPU"
+        );
         let mut reasons = BTreeSet::new();
         let mut chosen: Vec<Gpu> = Vec::new();
         for g in &st.gpus {
@@ -563,7 +624,7 @@ impl Host {
                 Some(b)
             } else if r.gpu_model.as_deref().is_some_and(|m| !gpu_model_matches(&g.model, m)) {
                 Some("different model")
-            } else if g.vram_mb < r.min_vram_mb {
+            } else if self.usable_vram(cfg, g) < r.min_vram_mb {
                 Some("not enough VRAM")
             } else if !takes(&self.accepted_assets(cfg, &gc.accept)) {
                 Some("does not accept that currency")
@@ -600,6 +661,13 @@ impl Host {
         ensure!(!self.stopping.load(Ordering::SeqCst), "this host is shutting down");
         let client = client.to_string();
         self.check_client(&cfg, &client)?;
+        ensure!(
+            q.resources.gpus == 0
+                || cfg.security.profile != Security::Restricted
+                || cfg.security.public_gpu
+                || cfg.clients.allow.iter().any(|c| c == &client),
+            "this host shares its GPU only with clients it has listed"
+        );
         ensure!(self.available_now(&cfg), "the host is outside its availability schedule");
         let kind = q.workload.kind();
         ensure!(self.workloads(&cfg).contains(&kind), "this host does not run {} jobs", kind.name());
@@ -631,7 +699,10 @@ impl Host {
             r.disk_mb = 2048.min(max_disk);
         }
         ensure!(
-            !r.network || cfg.allow_network && matches!(self.backend, Backend::Oci { .. }),
+            !r.network
+                || cfg.allow_network
+                    && cfg.security.profile == Security::Trusted
+                    && matches!(self.backend, Backend::Oci { .. }),
             "this host does not give jobs network access"
         );
         ensure!(r.max_duration_secs > 0, "give a maximum duration");
@@ -666,6 +737,9 @@ impl Host {
             "the longest job this hardware takes is {}",
             format_duration(selection.max_secs)
         );
+
+        let shared = if selection.gpus.iter().any(|g| g.unified) { q.resources.min_vram_mb } else { 0 };
+        self.memory_room(&cfg, q.resources.ram_mb.saturating_add(shared))?;
 
         let indices: Vec<u32> = selection.gpus.iter().map(|g| g.index).collect();
         let wallet = self
@@ -780,6 +854,7 @@ impl Host {
             payment,
             network_fee_note,
             conditions,
+            security: Some(cfg.security.profile),
         };
         let signed = Signed::new(&quote, &self.key)?;
         let mut st = self.lock();
@@ -1088,6 +1163,8 @@ impl Host {
             // Answered by the network layer from the published advertisement; a
             // private host answers listed clients here.
             Request::GetAd => Response::Ad { ad: None },
+            // Also answered by the network layer.
+            Request::Peers => Response::Peers { addrs: vec![] },
             Request::Quote(q) => Response::Quote { quote: self.quote(peer, q).await? },
             Request::Accept { agreement } => self.accept(peer, agreement)?,
             Request::OpenChannel { job, channel } => self.open_channel(peer, job, channel).await?,
@@ -1186,6 +1263,12 @@ async fn check_gpu_passthrough(
     Some(format!("a container cannot reach the GPU: {error:#}"))
 }
 
+/// Images a virtual machine host could have built a guest from.
+fn vm_images(cfg: &HostConfig) -> Vec<String> {
+    let i = images(cfg);
+    i.python.into_iter().chain(i.batch).chain(i.blender).chain(i.allowed).collect()
+}
+
 fn offers_inference(cfg: &HostConfig) -> bool {
     let inf = &cfg.inference;
     !inf.models.is_empty() && (inf.ollama_url.is_some() || inf.openai_url.is_some())
@@ -1197,11 +1280,14 @@ fn allowed_by(cfg: &HostConfig, kind: WorkloadKind) -> bool {
 }
 
 pub(crate) fn images(cfg: &HostConfig) -> fract_exec::workload::Images {
+    // A virtual machine needs some root image; containers need it said aloud.
+    let vm = cfg.sandbox == "vm" || cfg.security.profile == Security::Isolated;
+    let or_default = |i: &Option<String>| i.clone().or_else(|| vm.then(|| fract_exec::vm::DEFAULT_IMAGE.to_string()));
     fract_exec::workload::Images {
         blender: cfg.images.blender.clone(),
         blender_program: cfg.blender_path.as_ref().map(Into::into),
-        python: cfg.images.python.clone(),
-        batch: cfg.images.batch.clone(),
+        python: or_default(&cfg.images.python),
+        batch: or_default(&cfg.images.batch),
         allowed: cfg.images.allowed.clone(),
     }
 }

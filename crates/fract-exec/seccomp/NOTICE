@@ -1,0 +1,6 @@
+containers-common.json is the default seccomp profile of the containers/common
+project (https://github.com/containers/common), Copyright the containers/common
+authors, licensed under the Apache License 2.0 (see LICENSE-APACHE at the root
+of this repository). It is included unmodified; FRACT tightens a copy of it when
+it starts a container (see `harden_seccomp` in ../src/sandbox.rs). It is used
+when the system does not provide its own copy.

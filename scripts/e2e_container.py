@@ -5,6 +5,10 @@
     python3 scripts/e2e_container.py [--engine docker|podman]
 
 FRACT never pulls images, so both must be present first. Mock money only.
+
+A rootless runtime is tested as a public `restricted` host. A runtime that runs
+as root is only acceptable to FRACT under the `trusted` profile, so there the
+host is private and lists the one client.
 """
 
 import argparse
@@ -20,6 +24,12 @@ from e2e import PROCS, RESULTS, ROOT, Env, Net, balance, check, cleanup, state_o
 
 SHELL_IMAGE = "alpine:3.22"
 PYTHON_IMAGE = "python:3.13-alpine"
+
+
+def rootless(engine):
+    fmt = "{{.Host.Security.Rootless}}" if engine == "podman" else "{{.SecurityOptions}}"
+    p = subprocess.run([engine, "info", "--format", fmt], capture_output=True, text=True, timeout=60)
+    return "true" in p.stdout if engine == "podman" else "name=rootless" in p.stdout
 
 
 def output(net, outcome, name):
@@ -74,7 +84,9 @@ def t_isolation(net):
     assert state_of(o) == "succeeded", o
     seen = dict(line.split("=", 1) for line in output(net, o, "seen.txt").split())
     memory = seen.pop("memory", "")
-    assert seen == {"uid": str(os.getuid()), "caps": "0000000000000000", "nonewprivs": "1", "eth": "0",
+    uid = seen["uid"]
+    assert uid != "0" or rootless(net.args.engine), "root in the container is root on the host"
+    assert seen == {"uid": uid, "caps": "0000000000000000", "nonewprivs": "1", "eth": "0",
                     "root": "readonly", "socket": "no", "hostfile": "no"}, seen
     assert memory.isdigit(), f"no memory limit: {memory!r}"
     return f"memory limited to {int(memory) >> 20} MB"
@@ -93,7 +105,7 @@ def t_cancel(net):
     e = net.env
     p = subprocess.Popen(
         [e.bin, "--home", str(e.home("client")), "--json", "run", "batch", "--yes", "--wait", "3",
-         "--max-duration", "10m", "--out", str(e.base / "out-cancel"), "--", "sleep", "300"],
+         *net.peer_args(), "--max-duration", "10m", "--out", str(e.base / "out-cancel"), "--", "sleep", "300"],
         env=e.env, cwd=e.base, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     PROCS.append(p)
 
@@ -122,6 +134,9 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     Net.HOST_ARGS = ("--sandbox", args.engine, "--python-image", PYTHON_IMAGE,
                      "--batch-image", SHELL_IMAGE, "--allow-image", SHELL_IMAGE)
+    if not rootless(args.engine):
+        Net.HOST_ARGS += ("--security", "trusted", "--public", "false", "--allow-client", "{client}")
+        Net.RUN_ARGS = ("--peer", "{dial}")
     net = Net(env, args)
     for scenario in (t_python, t_batch, t_isolation, t_refused, t_cancel):
         scenario(net)

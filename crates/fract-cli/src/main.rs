@@ -2,6 +2,7 @@
 
 mod hostcmd;
 mod market;
+mod netcmd;
 mod ui;
 mod wallet;
 
@@ -34,12 +35,19 @@ enum Command {
         #[arg(long)]
         bootstrap: Vec<String>,
     },
-    /// Inspect the peer-to-peer network.
+    /// Inspect the peer-to-peer network and choose how to join it.
     Network {
         /// Command and arguments, after `--`
         #[command(subcommand)]
-        command: NetworkCmd,
+        command: netcmd::NetworkCmd,
     },
+    /// Relay traffic for peers that cannot be reached directly.
+    Relay {
+        #[command(subcommand)]
+        command: netcmd::RelayCmd,
+    },
+    /// Check a host's GPU against what it advertises, with a short paid job.
+    Verify(market::VerifyArgs),
     /// Run a standalone node that helps others: DHT, bootstrap and relay.
     Node {
         /// Command and arguments, after `--`
@@ -118,29 +126,14 @@ enum Command {
 }
 
 #[derive(Subcommand)]
-enum NetworkCmd {
-    /// Whether this machine can reach the network.
-    Status,
-    /// Peers currently connected.
-    Peers,
-}
-
-#[derive(Subcommand)]
 enum NodeCmd {
     /// Run until interrupted.
     Run {
-        /// Multiaddresses to listen on.
-        #[arg(long, default_values_t = ["/ip4/0.0.0.0/tcp/4600".to_string(), "/ip4/0.0.0.0/udp/4600/quic-v1".to_string()])]
-        listen: Vec<String>,
-        /// Other nodes to join.
-        #[arg(long)]
-        bootstrap: Vec<String>,
+        #[command(flatten)]
+        node: netcmd::NodeArgs,
         /// Relay traffic for peers behind NAT.
         #[arg(long)]
         relay: bool,
-        /// Public addresses of this node.
-        #[arg(long)]
-        external: Vec<String>,
     },
 }
 
@@ -173,14 +166,15 @@ async fn run(cli: Cli) -> Result<()> {
     let ctx = Ctx { home: cli.home.unwrap_or_else(fract_core::fract_home), json: cli.json };
     match cli.command {
         Command::Init { name, bootstrap } => hostcmd::init(&ctx, name, bootstrap).await,
-        Command::Network { command: NetworkCmd::Status } => market::network_status(&ctx, false).await,
-        Command::Network { command: NetworkCmd::Peers } => market::network_status(&ctx, true).await,
-        Command::Node { command: NodeCmd::Run { listen, bootstrap, relay, external } } => {
-            hostcmd::node_run(&ctx, listen, bootstrap, relay, external).await
+        Command::Network { command } => netcmd::run(&ctx, command).await,
+        Command::Relay { command } => netcmd::relay(&ctx, command).await,
+        Command::Node { command: NodeCmd::Run { node, relay } } => {
+            netcmd::node_run(&ctx, node, relay.then(Default::default)).await
         }
         Command::Host { command } => hostcmd::run(&ctx, command).await,
         Command::Search(args) => market::search(&ctx, args).await,
         Command::Run { command } => market::run(&ctx, command).await,
+        Command::Verify(args) => market::verify(&ctx, args).await,
         Command::Jobs => market::jobs(&ctx).await,
         Command::Logs { job, follow } => market::logs(&ctx, &job, follow).await,
         Command::Cancel { job } => market::cancel(&ctx, &job).await,

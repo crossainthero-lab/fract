@@ -42,14 +42,17 @@ class Env:
         self.bin = str(Path(args.bin).resolve())
         self.base = Path(tempfile.mkdtemp(prefix="fract-e2e-", dir=args.dir))
         self.env = dict(os.environ)
-        self.env.update(FRACT_PASSPHRASE="e2e-passphrase", NO_COLOR="1", FRACT_LOG="warn")
+        self.env.update(FRACT_PASSPHRASE="e2e-passphrase", NO_COLOR="1", FRACT_LOG=os.environ.get("FRACT_LOG", "warn"))
         self.env.pop("FRACT_HOME", None)
 
     def home(self, name):
         return self.base / name
 
+    def argv(self, who):
+        return [self.bin, "--home", str(self.home(who))]
+
     def cmd(self, who, *args, ok=True, timeout=120, json_out=False, env=None):
-        argv = [self.bin, "--home", str(self.home(who))]
+        argv = self.argv(who)
         if json_out:
             argv.append("--json")
         argv += [str(a) for a in args]
@@ -65,7 +68,7 @@ class Env:
 
     def spawn(self, who, *args, extra_env=None, json_out=False):
         log = open(self.base / f"{who}.log", "a")
-        argv = [self.bin, "--home", str(self.home(who))]
+        argv = self.argv(who)
         if json_out:
             argv.append("--json")
         argv += [str(a) for a in args]
@@ -142,6 +145,8 @@ class Net:
     """The processes every scenario shares."""
 
     HOST_ARGS = ()
+    # Extra arguments every `run` needs, such as --peer for a private host.
+    RUN_ARGS = ()
 
     def __init__(self, env, args):
         self.env, self.args = env, args
@@ -165,7 +170,10 @@ class Net:
         env.cmd(who, "init", "--name", name, "--bootstrap", self.boot_addr)
         env.cmd(who, "dev", "mock-wallet", "--rpc", self.chain_url, "--fund", "1")
         env.cmd(who, "host", "configure", "--name", name, "--hourly", hourly, "--denomination", denomination,
-                "--cpu-hourly", hourly, "--listen", f"/ip4/127.0.0.1/tcp/{port}", "--mdns", "false", *extra)
+                "--cpu-hourly", hourly, "--listen", f"/ip4/127.0.0.1/tcp/{port}", "--mdns", "false",
+                # The GPUs are simulated; lets an unlisted client be offered them.
+                "--public-gpu", "true",
+                *(a.replace("{client}", getattr(self, "client_id", "")).replace("{boot}", self.boot_addr) for a in extra))
         sim = {"FRACT_SIMULATE_GPUS": gpus}
         self.env.env.update(sim)
         addr = f"/ip4/127.0.0.1/tcp/{port}"
@@ -192,7 +200,11 @@ class Net:
 
     def run(self, *args, who="client", ok=True, timeout=240, wait="3"):
         verb, *rest = args
-        return self.env.cmd(who, "run", verb, "--yes", "--wait", wait, *rest, json_out=True, ok=ok, timeout=timeout)
+        return self.env.cmd(who, "run", verb, "--yes", "--wait", wait, *self.peer_args(), *rest,
+                            json_out=True, ok=ok, timeout=timeout)
+
+    def peer_args(self):
+        return [a.format(dial=self.host["dial"]) for a in self.RUN_ARGS]
 
     def spent_matches_earned(self, host_who, fn):
         """Run `fn` and require that what left the client arrived at the host."""
@@ -213,6 +225,17 @@ def t_search(net):
     assert len(ad["gpus"]) == 4, ad["gpus"]
     assert all(g["model"].startswith("Simulated ") for g in ad["gpus"])
     return "4 simulated GPUs"
+
+
+@check("security profile is reported and can be demanded")
+def t_security(net):
+    status = net.env.cmd("host", "host", "security", "status", json_out=True).data
+    assert status["profile"] == "restricted" and status["satisfied"], status
+    offers = net.env.cmd("client", "search", "--wait", "3", "--security", "restricted", json_out=True).data
+    assert offers and offers[0]["ad"]["security"] == "restricted", offers
+    none = net.env.cmd("client", "search", "--wait", "3", "--security", "isolated", json_out=True).data
+    assert not none, none
+    return "offers below the demanded isolation are left out"
 
 
 @check("four GPUs configured independently")
@@ -646,10 +669,10 @@ def main():
     atexit.register(cleanup)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     net = Net(env, args)
-    scenarios = [t_search, t_gpu_config, t_python, t_batch, t_isolation, t_cancel, t_budget, t_fiat,
+    scenarios = [t_search, t_security, t_gpu_config, t_python, t_batch, t_isolation, t_cancel, t_budget, t_fiat,
                  t_private, t_refused, t_approval, t_blender, t_failover, t_reading, t_ratings, t_attach, t_restart, t_auto_adjust, t_bootstrap_loss, t_inference, t_shutdown]
     for t, name in zip(scenarios, [n for n in (
-            "search", "gpu_config", "python", "batch", "isolation", "cancel", "budget", "fiat", "private",
+            "search", "security", "gpu_config", "python", "batch", "isolation", "cancel", "budget", "fiat", "private",
             "refused", "approval", "blender", "failover", "reading", "ratings", "attach", "restart", "auto_adjust", "bootstrap_loss", "inference", "shutdown")]):
         if args.only and args.only not in name:
             continue

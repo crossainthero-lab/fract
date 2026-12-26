@@ -128,6 +128,14 @@ impl Client {
 
     fn check_quote(&self, peer: PeerId, asked: &QuoteRequest, q: &Quote) -> Result<()> {
         ensure!(q.host == peer.to_string(), "quote names a different host");
+        if let Some(wanted) = self.cfg.min_security.as_deref() {
+            let wanted = Security::parse(wanted).context("min_security must be trusted, restricted or isolated")?;
+            ensure!(
+                q.security.is_some_and(|have| have >= wanted),
+                "the host offers less isolation than the {} you require",
+                wanted.name()
+            );
+        }
         ensure!(q.client == self.key.public().to_peer_id().to_string(), "quote was made for someone else");
         ensure!(q.expires > now_unix(), "quote already expired");
         ensure!(q.asset.matches(&asked.asset), "quote is in {} rather than {}", q.asset, asked.asset);

@@ -62,6 +62,9 @@ pub struct SearchArgs {
     /// Also ask this address directly (repeatable).
     #[arg(long)]
     peer: Vec<String>,
+    /// Lowest isolation to accept: trusted, restricted or isolated.
+    #[arg(long)]
+    security: Option<String>,
     /// Seconds to look for hosts.
     #[arg(long, default_value_t = 5)]
     wait: u64,
@@ -113,6 +116,9 @@ pub struct RunOpts {
     /// Where results are written.
     #[arg(long, default_value = "fract-results")]
     out: PathBuf,
+    /// Lowest isolation to accept: trusted, restricted or isolated.
+    #[arg(long)]
+    security: Option<String>,
     /// Ask for network access inside the sandbox.
     #[arg(long)]
     network: bool,
@@ -235,6 +241,10 @@ fn unlock(ctx: &Ctx, client: &mut Client, asset: &str) -> Result<()> {
     Ok(())
 }
 
+fn wanted_security(text: Option<&str>) -> Result<Option<Security>> {
+    text.map(|s| Security::parse(s).context("security is trusted, restricted or isolated")).transpose()
+}
+
 fn filter_from(hw: &HardwareArgs) -> Result<Filter> {
     Ok(Filter {
         gpus: hw.gpus.unwrap_or(0),
@@ -281,6 +291,7 @@ pub async fn search(ctx: &Ctx, args: SearchArgs) -> Result<()> {
         .or(cfg.max_hourly.as_deref())
         .map(|v| parse_fixed(v, 6).map(|m| m as u64))
         .transpose()?;
+    filter.security = wanted_security(args.security.as_deref().or(cfg.min_security.as_deref()))?;
     let client = client(ctx, cfg).await?;
     dial_all(&client, &args.peer).await?;
     let mut offers = client.search(&filter, Duration::from_secs(args.wait)).await?;
@@ -391,6 +402,7 @@ async fn candidates(client: &Client, opts: &RunOpts, workload: &Workload, input_
         )
     });
     filter.gpus = gpus;
+    filter.security = wanted_security(opts.security.as_deref().or(cfg.min_security.as_deref()))?;
     let resources = ResourceRequest {
         gpus,
         min_vram_mb: filter.min_vram_mb,
@@ -1327,61 +1339,145 @@ pub async fn rate(ctx: &Ctx, id: &str, good: bool) -> Result<()> {
     Ok(())
 }
 
-pub async fn network_status(ctx: &Ctx, peers_only: bool) -> Result<()> {
-    let control = |c: &str| {
-        let dir = ctx.host_dir();
-        let v = json!({"cmd": c});
-        async move { fract_host::send_control(&dir, &v).await }
+// ---------------------------------------------------------------- verifying
+
+#[derive(clap::Args)]
+pub struct VerifyArgs {
+    /// MiB of GPU memory the probe allocates.
+    #[arg(long, default_value_t = 1024)]
+    alloc_mib: u64,
+    #[command(flatten)]
+    opts: RunOpts,
+}
+
+#[derive(serde::Deserialize)]
+struct ProbeResult {
+    device: String,
+    memory_mb: u64,
+    allocated_mb: u64,
+    giga_iterations_per_second: f64,
+    values: Vec<u32>,
+}
+
+/// What the probe's kernel computes for element `index`.
+fn probe_value(index: u32, nonce: u32) -> u32 {
+    (0..32).fold(index ^ nonce, |x, _| x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223))
+}
+
+/// Model names differ in vendor prefixes and spacing between tools.
+fn same_model(advertised: &str, reported: &str) -> bool {
+    let plain = |s: &str| {
+        s.to_ascii_lowercase()
+            .replace("nvidia", "")
+            .replace("geforce", "")
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect::<String>()
     };
-    let (status, peers) = if let Ok(s) = control("status").await {
-        let p = control("peers").await?;
-        (s, p["peers"].clone())
-    } else {
-        let client = client(ctx, client_config(ctx)?).await?;
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        let s = serde_json::to_value(client.node.status().await?)?;
-        let p = serde_json::to_value(client.node.peers().await?)?;
-        client.shutdown().await;
-        let connected = s["connected"].clone();
-        (
-            json!({"peer_id": s["peer_id"], "connected_peers": connected, "dht_peers": s["dht_peers"], "listening": s["listening"]}),
-            p,
-        )
-    };
-    if peers_only {
-        if ctx.json {
-            return ui::print_json(&peers);
-        }
-        let rows: Vec<Vec<String>> = peers
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|p| {
-                vec![
-                    p["peer"].as_str().unwrap_or("").into(),
-                    p["agent"].as_str().unwrap_or("").into(),
-                    p["addrs"][0].as_str().unwrap_or("").into(),
-                ]
-            })
-            .collect();
-        if rows.is_empty() {
-            println!("No peers connected.");
-        } else {
-            ui::table(&["Peer", "Software", "Address"], &rows);
-        }
-        return Ok(());
+    let (a, r) = (plain(advertised), plain(reported));
+    !a.is_empty() && !r.is_empty() && (a.contains(&r) || r.contains(&a))
+}
+
+/// Rent a host's GPU briefly and check that it computes correctly and matches
+/// what was advertised. A dishonest host controls the machine the probe runs on,
+/// so this catches mistakes and crude lies, not a determined one.
+pub async fn verify(ctx: &Ctx, mut args: VerifyArgs) -> Result<()> {
+    let mut cfg = client_config(ctx)?;
+    if args.opts.budget.is_some() {
+        cfg.max_total = args.opts.budget.clone();
     }
+    let opts = &mut args.opts;
+    opts.hw.gpus = Some(1);
+    // The quote's ceiling covers the whole duration; keep it short.
+    if opts.max_duration == "1h" {
+        opts.max_duration = "3m".into();
+    }
+    opts.retry = 0;
+    let out = ctx.client_dir().join("verify").join(format!("{}", fract_core::now_unix()));
+    opts.out = out.clone();
+    std::fs::create_dir_all(&out)?;
+    let script = out.join("fract_probe.py");
+    std::fs::write(&script, include_str!("probe.py"))?;
+
+    let nonce: u32 = rand::random();
+    let elements = (args.alloc_mib.clamp(1, 16 * 1024) * 1024 * 1024 / 4) as u32;
+    let positions: Vec<u32> = (0..64).map(|_| rand::random::<u32>() % elements).collect();
+    let mut probe_args = vec![nonce.to_string(), args.alloc_mib.clamp(1, 16 * 1024).to_string()];
+    probe_args.extend(positions.iter().map(u32::to_string));
+    let (inputs, bytes) = gather(std::slice::from_ref(&script))?;
+    let workload = Workload::Python { script: "fract_probe.py".into(), args: probe_args };
+
+    let mut client = client(ctx, cfg).await?;
+    dial_all(&client, &args.opts.peer).await?;
+    let filter = Filter { gpus: 1, ..Default::default() };
+    let advertised: Vec<(String, u64)> = client
+        .search(&filter, Duration::from_secs(args.opts.wait))
+        .await?
+        .iter()
+        .flat_map(|o| o.ad.gpus.iter().map(|g| (g.model.clone(), g.vram_mb)))
+        .collect();
+    let done = run_job(ctx, &mut client, &args.opts, Job { workload, inputs: &inputs }, bytes).await;
+    client.shutdown().await;
+    let Some((o, q)) = done? else { return Ok(()) };
+    ensure!(o.state == JobState::Succeeded, "the probe {}", o.state.label());
+    let file = o.files.iter().find(|f| f.ends_with("probe.json")).context("the host returned no probe result")?;
+    let r: ProbeResult = serde_json::from_slice(&std::fs::read(file)?)?;
+
+    let correct =
+        r.values.len() == positions.len() && positions.iter().zip(&r.values).all(|(p, v)| probe_value(*p, nonce) == *v);
+    let claimed = q.gpu_models.first().cloned().unwrap_or_default();
+    let vram = advertised.iter().filter(|(m, _)| *m == claimed).map(|(_, v)| *v).max();
+    let model_ok = same_model(&claimed, &r.device);
+    let memory_ok = vram.is_none_or(|v| r.memory_mb.saturating_mul(10) >= v.saturating_mul(9));
+    let passed = correct && model_ok && memory_ok;
     if ctx.json {
-        return ui::print_json(&status);
+        ui::print_json(&serde_json::json!({
+            "passed": passed, "computation_correct": correct, "advertised_model": claimed,
+            "reported_model": r.device, "advertised_vram_mb": vram, "reported_memory_mb": r.memory_mb,
+            "allocated_mb": r.allocated_mb, "giga_iterations_per_second": r.giga_iterations_per_second,
+            "job": o.job,
+        }))?;
+    } else {
+        let mark = |ok: bool| if ok { "matches" } else { "DOES NOT MATCH" };
+        ui::fields(&[
+            ("Computation", if correct { "correct".into() } else { "WRONG".into() }),
+            (
+                "Model",
+                format!("{}: advertised {}, reported {}", mark(model_ok), ui::clean(&claimed), ui::clean(&r.device)),
+            ),
+            (
+                "Memory",
+                format!(
+                    "{}: advertised {}, reported {}, {} allocated",
+                    mark(memory_ok),
+                    vram.map(format_mb).unwrap_or_else(|| "unknown".into()),
+                    format_mb(r.memory_mb),
+                    format_mb(r.allocated_mb)
+                ),
+            ),
+            ("Speed", format!("{} billion simple operations per second", r.giga_iterations_per_second)),
+        ]);
+        println!("\nThe host runs the machine this was measured on, so this cannot rule out a deliberate fake.");
     }
-    let n = status["connected_peers"].as_u64().unwrap_or(0);
-    ui::fields(&[
-        ("Peer id", status["peer_id"].as_str().unwrap_or("").into()),
-        ("Connected", format!("{n} peer(s)")),
-        ("DHT entries", status["dht_peers"].to_string()),
-    ]);
-    if n == 0 {
-        println!("\nNobody found. Add an entry point to `bootstrap` in client.toml, or run `fract init --bootstrap <address>`.");
+    if !passed {
+        return Err(ui::Reported("the host failed verification".into()).into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod verify_tests {
+    #[test]
+    fn model_names_and_probe_arithmetic() {
+        assert!(super::same_model("NVIDIA GeForce RTX 4060 Ti", "RTX 4060 Ti"));
+        assert!(!super::same_model("NVIDIA GeForce RTX 5090", "NVIDIA GeForce RTX 4060 Ti"));
+        assert!(!super::same_model("", "x"));
+        assert_eq!(super::probe_value(0, 0), {
+            let mut x = 0u32;
+            for _ in 0..32 {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            }
+            x
+        });
+    }
 }

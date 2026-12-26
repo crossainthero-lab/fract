@@ -1,9 +1,9 @@
-//! `fract host …`, `fract init` and `fract node run`.
+//! `fract host …` and `fract init`.
 
 use crate::{ui, wallet, Ctx};
 use anyhow::{bail, ensure, Context, Result};
 use clap::Subcommand;
-use fract_core::proto::{Request, Response};
+use fract_core::proto::Security;
 use fract_core::units::{format_duration, format_mb, parse_duration};
 use fract_host::config::GpuConfig;
 use fract_host::{HostConfig, HostOptions, HostWallet};
@@ -32,6 +32,11 @@ pub enum HostCmd {
     Payments,
     /// Current prices, converted into each accepted currency.
     Pricing,
+    /// How jobs are kept away from the rest of this machine.
+    Security {
+        #[command(subcommand)]
+        command: SecurityCmd,
+    },
     /// Jobs this host has taken.
     Jobs,
     /// Approve a job waiting for you.
@@ -55,6 +60,30 @@ pub enum HostCmd {
         index: u32,
         #[command(subcommand)]
         command: GpuCmd,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum SecurityCmd {
+    /// The profile in force, what it promises and whether this machine can keep it.
+    Status,
+    /// Choose a profile; for `isolated`, also build the virtual machine images.
+    Configure {
+        /// trusted, restricted or isolated
+        #[arg(long)]
+        profile: Option<String>,
+        /// Under restricted, let clients you have not listed use the GPU.
+        #[arg(long)]
+        public_gpu: Option<bool>,
+        /// Memory to keep free of jobs, e.g. 16GB
+        #[arg(long)]
+        memory_reserve: Option<String>,
+        /// Another image to build a virtual machine from (repeatable).
+        #[arg(long)]
+        image: Vec<String>,
+        /// Container runtime used to build images: podman or docker.
+        #[arg(long)]
+        engine: Option<String>,
     },
 }
 
@@ -129,6 +158,21 @@ pub struct ConfigureArgs {
     /// Advertise to everyone (false: allow list only)
     #[arg(long)]
     public: Option<bool>,
+    /// trusted, restricted or isolated
+    #[arg(long)]
+    security: Option<String>,
+    /// Under restricted, let clients you have not listed use the GPU.
+    #[arg(long)]
+    public_gpu: Option<bool>,
+    /// The key of a private network (64 hex characters), or "none".
+    #[arg(long)]
+    network_key: Option<String>,
+    /// Behind NAT, find relays without being told one
+    #[arg(long)]
+    auto_relay: Option<bool>,
+    /// Carry traffic for other peers
+    #[arg(long)]
+    relay_server: Option<bool>,
     /// Approve each job by hand
     #[arg(long)]
     manual_approval: Option<bool>,
@@ -198,6 +242,11 @@ impl ConfigureArgs {
             listen,
             bootstrap,
             relay,
+            security,
+            public_gpu,
+            network_key,
+            auto_relay,
+            relay_server,
             mdns,
             rate,
             payment_window,
@@ -299,50 +348,123 @@ pub async fn init(ctx: &Ctx, name: Option<String>, bootstrap: Vec<String>) -> Re
     Ok(())
 }
 
-pub async fn node_run(
-    ctx: &Ctx,
-    listen: Vec<String>,
-    bootstrap: Vec<String>,
-    relay: bool,
-    external: Vec<String>,
-) -> Result<()> {
-    let parse = |v: &[String]| -> Result<Vec<fract_net::Multiaddr>> {
-        v.iter().map(|a| a.parse().with_context(|| format!("bad multiaddr {a:?}"))).collect()
-    };
-    let cfg = fract_net::NetConfig {
-        listen: parse(&listen)?,
-        bootstrap: parse(&bootstrap)?,
-        external: parse(&external)?,
-        relays: vec![],
-        relay_server: relay,
-        mdns: false,
-        peers_file: Some(ctx.home.join("node").join("peers.json")),
-    };
-    let (node, mut inbound) = fract_net::Node::start(ctx.key("node")?, cfg).await?;
-    for a in node.wait_listening().await? {
-        println!("{a}");
+/// What each profile promises, as far as this software can deliver it.
+fn guarantees(p: Security) -> &'static [&'static str] {
+    match p {
+        Security::Trusted => &[
+            "Only clients on your allow list are served.",
+            "Jobs are sandboxed but may be given network access, which reaches your local network.",
+            "Not safe for code from people you do not know.",
+        ],
+        Security::Restricted => &[
+            "Jobs run unprivileged, without network, in a sandbox or rootless container with limits.",
+            "They share your kernel: a kernel or GPU driver flaw can let one out.",
+            "Your GPU is offered only to listed clients unless you set public_gpu.",
+        ],
+        Security::Isolated => &[
+            "Each job runs in its own virtual machine with no network device.",
+            "Getting out needs a flaw in KVM or QEMU as well as in the guest.",
+            "No GPU: virtual machines here cannot use one.",
+        ],
     }
-    let dir = ctx.home.join("node");
-    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    loop {
-        tokio::select! {
-            Some(i) = inbound.recv() => {
-                // A plain node only keeps and serves ratings.
-                let r = match i.request {
-                    Request::Rate { attestation } => match fract_host::control::store_attestation(&dir, i.peer, attestation) {
-                        Ok(()) => Response::Ok,
-                        Err(e) => Response::error("refused", e),
-                    },
-                    Request::Attestations { subject } => Response::Attestations { items: fract_host::control::attestations(&dir, &subject) },
-                    _ => Response::error("unavailable", "this node does not host compute"),
-                };
-                let _ = i.reply.send(r);
-            }
-            _ = tokio::signal::ctrl_c() => break,
-            _ = term.recv() => break,
+}
+
+fn assessment(ctx: &Ctx, cfg: &HostConfig) -> fract_exec::security::Choice {
+    let images: Vec<String> = cfg
+        .images
+        .python
+        .iter()
+        .chain(&cfg.images.batch)
+        .chain(&cfg.images.blender)
+        .chain(&cfg.images.allowed)
+        .cloned()
+        .chain([fract_exec::vm::DEFAULT_IMAGE.to_string()])
+        .collect();
+    fract_exec::security::assess(cfg.security.profile, &cfg.sandbox, cfg.public, &ctx.host_dir().join("vm"), &images)
+}
+
+async fn security(ctx: &Ctx, cmd: SecurityCmd) -> Result<()> {
+    let mut cfg = if ctx.host_config().exists() { load_cfg(ctx)? } else { HostConfig::default() };
+    if let SecurityCmd::Configure { profile, public_gpu, memory_reserve, image, engine } = cmd {
+        if let Some(p) = profile {
+            cfg.security.profile = Security::parse(&p).context("the profile is trusted, restricted or isolated")?;
         }
+        if let Some(v) = public_gpu {
+            cfg.security.public_gpu = v;
+        }
+        if let Some(m) = memory_reserve {
+            cfg.security.memory_reserve_mb = Some(fract_core::units::parse_size_mb(&m)?);
+        }
+        cfg.validate()?;
+        if cfg.security.profile == Security::Isolated {
+            let engine = match engine {
+                Some(e) => e,
+                None => ["podman", "docker"]
+                    .into_iter()
+                    .find(|e| fract_exec::Backend::detect(e).is_ok())
+                    .context("building images needs podman or docker")?
+                    .to_string(),
+            };
+            let mut images: Vec<String> = cfg
+                .images
+                .python
+                .iter()
+                .chain(&cfg.images.batch)
+                .chain(&cfg.images.blender)
+                .chain(&cfg.images.allowed)
+                .cloned()
+                .chain(image)
+                .collect();
+            if cfg.images.python.is_none() || cfg.images.batch.is_none() {
+                images.push(fract_exec::vm::DEFAULT_IMAGE.into());
+            }
+            images.sort();
+            images.dedup();
+            std::fs::create_dir_all(ctx.host_dir())?;
+            fract_exec::vm::build(&engine, &ctx.host_dir().join("vm"), &images, &|what| {
+                eprintln!("Building the {what}…")
+            })?;
+        }
+        save_cfg(ctx, &cfg).await?;
     }
-    node.shutdown().await;
+    let choice = assessment(ctx, &cfg);
+    let profile = cfg.security.profile;
+    if ctx.json {
+        return ui::print_json(&json!({
+            "profile": profile,
+            "public": cfg.public,
+            "public_gpu": cfg.security.public_gpu,
+            "satisfied": choice.backend.is_some(),
+            "sandbox": choice.backend.as_ref().map(|b| b.name()),
+            "checks": choice.checks,
+            "guarantees": guarantees(profile),
+        }));
+    }
+    ui::fields(&[
+        ("Profile", profile.name().into()),
+        ("Sandbox", choice.backend.as_ref().map(|b| b.name()).unwrap_or_else(|| "none".into())),
+        ("Accepts strangers", if cfg.public && profile != Security::Trusted { "yes".into() } else { "no".into() }),
+        (
+            "GPU for strangers",
+            if cfg.public && cfg.security.public_gpu && profile == Security::Restricted {
+                "yes".into()
+            } else {
+                "no".into()
+            },
+        ),
+    ]);
+    println!();
+    for c in &choice.checks {
+        println!("  {}  {}: {}", if c.ok { "ok     " } else { "MISSING" }, c.name, c.detail);
+    }
+    println!();
+    for g in guarantees(profile) {
+        println!("{g}");
+    }
+    println!("None of this has been independently audited.");
+    if choice.backend.is_none() {
+        println!("\nThe host will refuse to start until the missing items are fixed.");
+    }
     Ok(())
 }
 
@@ -429,6 +551,15 @@ fn apply(cfg: &mut HostConfig, a: ConfigureArgs) -> Result<()> {
     opt!(a.openai_url => cfg.inference.openai_url);
     opt!(a.max_temperature => cfg.safety.max_temperature_c);
     set!(a.public => cfg.public);
+    if let Some(s) = a.security {
+        cfg.security.profile = Security::parse(&s).context("the profile is trusted, restricted or isolated")?;
+    }
+    set!(a.public_gpu => cfg.security.public_gpu);
+    set!(a.auto_relay => cfg.net.auto_relay);
+    set!(a.relay_server => cfg.net.relay_server);
+    if let Some(k) = a.network_key {
+        cfg.net.private_key = (k != "none").then_some(k);
+    }
     set!(a.manual_approval => cfg.manual_approval);
     if !a.allow_client.is_empty() {
         cfg.clients.allow = a.allow_client;
@@ -849,6 +980,7 @@ pub async fn run(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
             );
         }
         HostCmd::Start { detach } => start(ctx, detach).await?,
+        HostCmd::Security { command } => security(ctx, command).await?,
         HostCmd::Stop => {
             control(json!({"cmd": "stop"})).await?;
             // A host with jobs stays up for a few seconds to tell their clients.
@@ -877,11 +1009,19 @@ pub async fn run(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
                 ("CPU", format!("{} ({} threads)", hw.cpu_model, hw.cpu_cores)),
                 ("Memory", format!("{} ({} free)", format_mb(hw.ram_mb), format_mb(hw.ram_available_mb))),
                 ("Disk free", format_mb(hw.disk_free_mb)),
-                (
-                    "Sandbox",
-                    fract_exec::Backend::detect(&cfg.sandbox).map(|b| b.name()).unwrap_or_else(|e| e.to_string()),
-                ),
+                ("Security", cfg.security.profile.name().into()),
+                ("Sandbox", assessment(ctx, &cfg).require().map(|b| b.name()).unwrap_or_else(|e| e.to_string())),
             ]);
+            if hw.gpus.iter().any(|g| g.unified) {
+                let reserve = cfg.security.memory_reserve_mb.unwrap_or(fract_host::config::UNIFIED_RESERVE_MB);
+                let m = fract_exec::hardware::memory();
+                println!(
+                    "\nThe GPU shares system memory: {} is free now, {}% of swap is used, and jobs are\nrefused unless {} would stay free.",
+                    format_mb(m.available_mb),
+                    m.swap_used_percent(),
+                    format_mb(reserve)
+                );
+            }
             if !hw.gpus.is_empty() {
                 println!();
                 let rows: Vec<Vec<String>> = hw

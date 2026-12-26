@@ -1,6 +1,7 @@
 //! `host.toml`: everything the owner of the hardware decides.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
+use fract_core::proto::Security;
 use fract_core::units::parse_duration;
 use fract_pricing::{FxConfig, OfferPricing, ScheduleRule};
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,7 @@ pub struct HostConfig {
     /// Blender to render with, if not the one on PATH. Ignored by container sandboxes.
     pub blender_path: Option<String>,
     pub safety: Safety,
+    pub security: SecurityConfig,
     pub pricing: OfferPricing,
     /// Price for jobs that rent no GPU. Unset means GPU jobs only.
     pub cpu_pricing: Option<OfferPricing>,
@@ -111,6 +113,25 @@ pub struct Safety {
     pub power_limit_w: Option<u32>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SecurityConfig {
+    /// What a job is kept away from, and so who may send one. The host refuses
+    /// to run if this machine cannot deliver it.
+    pub profile: Security,
+    /// Under `restricted`, let clients who are not on the allow list use the
+    /// GPU. A GPU job talks to the NVIDIA kernel driver directly, and a flaw in
+    /// that driver can hand the job the machine.
+    pub public_gpu: bool,
+    /// Memory to leave free for everything that is not a job. Jobs are refused
+    /// below it, and stopped if free memory falls below half of it. Unset means
+    /// 16 GiB where the GPU shares system memory, and no check elsewhere.
+    pub memory_reserve_mb: Option<u64>,
+}
+
+/// The reserve on a machine whose GPU memory is system memory.
+pub const UNIFIED_RESERVE_MB: u64 = 16 * 1024;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GpuConfig {
@@ -161,19 +182,33 @@ pub struct NetSettings {
     pub bootstrap: Vec<String>,
     pub external: Vec<String>,
     pub relays: Vec<String>,
+    /// Carry traffic for others, within `relay_limits`.
     pub relay_server: bool,
+    pub relay_limits: fract_net::RelayLimits,
+    /// Behind a NAT, borrow a relay from connected peers without being told one.
+    pub auto_relay: bool,
     pub mdns: bool,
+    /// 64 hex characters shared by the members of a private network.
+    pub private_key: Option<String>,
 }
 
 impl Default for NetSettings {
     fn default() -> Self {
         Self {
-            listen: vec!["/ip4/0.0.0.0/tcp/4610".into(), "/ip4/0.0.0.0/udp/4610/quic-v1".into()],
+            listen: vec![
+                "/ip4/0.0.0.0/tcp/4610".into(),
+                "/ip4/0.0.0.0/udp/4610/quic-v1".into(),
+                "/ip6/::/tcp/4610".into(),
+                "/ip6/::/udp/4610/quic-v1".into(),
+            ],
             bootstrap: vec![],
             external: vec![],
             relays: vec![],
             relay_server: false,
+            relay_limits: Default::default(),
+            auto_relay: true,
             mdns: true,
+            private_key: None,
         }
     }
 }
@@ -188,9 +223,12 @@ impl NetSettings {
             bootstrap: parse(&self.bootstrap)?,
             external: parse(&self.external)?,
             relays: parse(&self.relays)?,
-            relay_server: self.relay_server,
+            relay_server: self.relay_server.then(|| self.relay_limits.clone()),
+            auto_relay: self.auto_relay,
+            client_only: false,
             mdns: self.mdns,
             peers_file: Some(peers_file),
+            private_key: self.private_key.as_deref().map(fract_net::parse_private_key).transpose()?,
         })
     }
 }
@@ -220,6 +258,7 @@ impl Default for HostConfig {
             inference: InferenceConfig::default(),
             blender_path: None,
             safety: Safety { max_temperature_c: Some(85), ..Default::default() },
+            security: SecurityConfig::default(),
             pricing: OfferPricing { hourly: Some("1.00".into()), ..Default::default() },
             cpu_pricing: None,
             gpu: BTreeMap::new(),
@@ -282,6 +321,14 @@ impl HostConfig {
         if self.max_jobs == 0 {
             bail!("max_jobs must be at least 1");
         }
+        ensure!(
+            self.security.profile != Security::Trusted || !self.public,
+            "the trusted profile is only for clients you list: set `public = false`, or use restricted or isolated"
+        );
+        ensure!(
+            !self.allow_network || self.security.profile == Security::Trusted,
+            "network access reaches your own services and your local network, so it needs the trusted profile"
+        );
         self.net.to_net_config(Default::default())?;
         Ok(())
     }
@@ -298,6 +345,12 @@ mod tests {
     fn default_round_trips_and_rejects_unknown_keys() {
         let mut c = HostConfig::default();
         c.gpu.insert("0".into(), GpuConfig { accept: vec!["SOL".into()], ..Default::default() });
+        let mut open = c.clone();
+        open.security.profile = Security::Trusted;
+        assert!(open.validate().is_err(), "a public host cannot trust everyone");
+        open = c.clone();
+        open.allow_network = true;
+        assert!(open.validate().is_err(), "strangers never get the network");
         let t = toml::to_string_pretty(&c).unwrap();
         toml::from_str::<HostConfig>(&t).unwrap().validate().unwrap();
         assert!(toml::from_str::<HostConfig>("maxjobs = 2").is_err());

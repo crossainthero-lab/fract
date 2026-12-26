@@ -115,6 +115,7 @@ async fn command(host: &Host, line: &str) -> Result<Value> {
                 "accepting": host.available_now(&cfg), "open_slots": ad.open_slots,
                 "workloads": ad.workloads, "gpus": gpus,
                 "active_jobs": st.jobs.values().filter(|j| !j.state.is_terminal()).count(),
+                "security": cfg.security.profile, "network": net,
                 "currencies": host.wallets.iter().map(|w| json!({"asset": w.adapter.asset().id(), "address": w.address})).collect::<Vec<_>>(),
             })
         }
