@@ -34,7 +34,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PUBLIC_RELAY = "/dnsaddr/bootstrap.libp2p.io/p2p/QmNnooDu7bfjPFoTZYxMNLWUQJyrVwtbZg5gBMjTezGEUt"
+PUBLIC_RELAY = "/dnsaddr/bootstrap.libp2p.io/p2p/QmbLHAnMoJPWSCR5Zhtx6BHJX9KiKNN6tpvbUcqanj75Nb"
 # How long the first relay lives, and how long the host does.
 FIRST_RELAY_SECS = int(os.environ.get("FRACT_FIRST_RELAY_SECS", 600))
 HOST_SECS = int(os.environ.get("FRACT_HOST_SECS", 1080))
