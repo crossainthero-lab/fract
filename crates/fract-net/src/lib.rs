@@ -24,6 +24,7 @@ use libp2p::{
     yamux, StreamProtocol, SwarmBuilder,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -255,7 +256,7 @@ fn behaviour(
         .with_max_established_incoming(Some(256))
         .with_max_established_per_peer(Some(8));
     let relay_server = relay_limits.map(|l| {
-        let cfg = relay::Config {
+        let mut cfg = relay::Config {
             max_reservations: l.max_reservations,
             max_circuits: l.max_circuits,
             max_circuits_per_peer: l.max_circuits_per_peer,
@@ -263,6 +264,13 @@ fn behaviour(
             max_circuit_bytes: l.max_circuit_mb.saturating_mul(1024 * 1024),
             ..Default::default()
         };
+        // Every command a client runs opens new circuits. libp2p's default of 30
+        // and then one every two minutes locks an ordinary user out; how many
+        // are open at once is limited above.
+        cfg.circuit_src_rate_limiters.clear();
+        let cfg = cfg
+            .circuit_src_per_peer(NonZeroU32::new(120).expect("not zero"), Duration::from_secs(2))
+            .circuit_src_per_ip(NonZeroU32::new(240).expect("not zero"), Duration::from_secs(1));
         relay::Behaviour::new(id, cfg)
     });
     Ok(Behaviour {
@@ -516,20 +524,26 @@ impl Node {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         tokio::time::sleep(Duration::from_millis(400)).await;
-        let (found, mut providers_found) = mpsc::unbounded_channel();
-        self.tx.send(Command::FindProviders(found)).await.map_err(|_| anyhow!("network is shut down"))?;
         let mut providers = HashSet::new();
         let deadline = tokio::time::Instant::now() + wait;
-        while let Ok(Some(p)) = tokio::time::timeout_at(deadline, providers_found.recv()).await {
-            providers.insert(p);
+        loop {
+            let (found, mut providers_found) = mpsc::unbounded_channel();
+            self.tx.send(Command::FindProviders(found)).await.map_err(|_| anyhow!("network is shut down"))?;
+            while let Ok(Some(p)) = tokio::time::timeout_at(deadline, providers_found.recv()).await {
+                providers.insert(p);
+            }
+            providers.remove(&self.peer_id);
+            // The first peer to connect may know nothing: a plain libp2p node
+            // used for relaying, say. Ask again while there is time.
+            let pause = Duration::from_millis(500);
+            if !providers.is_empty() || tokio::time::Instant::now() + pause >= deadline {
+                break;
+            }
+            tokio::time::sleep(pause).await;
         }
         tracing::debug!("discovery: {} provider(s)", providers.len());
-        let fetches: Vec<_> = providers
-            .into_iter()
-            .filter(|p| *p != self.peer_id)
-            .take(MAX_PROVIDERS)
-            .map(|p| self.advertisement_of(p, wait))
-            .collect();
+        let fetches: Vec<_> =
+            providers.into_iter().take(MAX_PROVIDERS).map(|p| self.advertisement_of(p, wait)).collect();
         let found: Vec<Option<SignedAd>> = futures::stream::iter(fetches).buffer_unordered(32).collect().await;
         for ad in found.into_iter().flatten() {
             self.tx.send(Command::Store(Box::new(ad))).await.map_err(|_| anyhow!("network is shut down"))?;

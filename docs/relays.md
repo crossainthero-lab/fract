@@ -13,7 +13,7 @@ fract relay start  # a node that relays, with limits you can set
 
 Both run until interrupted, and stop cleanly on `SIGINT` or `SIGTERM`. Both print the addresses they listen on, each ending in `/p2p/<peer id>`. That is the address others use to join you.
 
-A plain node serves the DHT and answers requests about attestations. It does not host compute. `fract node run --relay` adds relaying with the built-in limits. `fract relay start` is the way to set the limits.
+A plain node serves the DHT and shares its known peers with others. It does not host compute. `fract node run --relay` turns relaying on with the default limits. `fract relay start` is the way to set the limits.
 
 ## Flags
 
@@ -31,7 +31,7 @@ These are the flags for `fract relay start`. `fract node run` takes the first fo
 | `--max-circuit-mb <n>` | 64 | Data one relayed connection may move before it is cut, in MiB |
 | `--max-circuit-secs <n>` | 3600 | How long one relayed connection may last before it is cut |
 
-`fract node run` takes `--listen`, `--bootstrap`, `--external` and `--network-key`, and `--relay`, which is off by default. With `--relay`, the four limits above take their defaults, and there are no flags to change them.
+`fract node run` takes `--listen`, `--bootstrap`, `--external`, `--network-key` and `--relay`, which is off by default. With `--relay`, the limits above take their defaults. Only `fract relay start` sets them.
 
 Both commands read `FRACT_HOME` (default `~/.fract`). Use `--home` to override it for one run. Their state lives in `$FRACT_HOME/node/`: the key in `identity.key`, and the remembered peers in `peers.json`.
 
@@ -55,7 +55,7 @@ The limits cap how much relay work the node takes on. They do not cap bandwidth 
 - `--max-circuits` caps the relayed connections in progress at once, across all peers.
 - `--max-circuit-secs` and `--max-circuit-mb` cap a single relayed connection. Once either is reached it is cut, and the peers can reconnect.
 
-Each peer is limited to four relayed connections at once, which is not configurable from the command line. Each peer may hold four reservations, and reservations last an hour. Requests are rate limited per peer and per IP address. Every node caps incoming connections at 256 established and 64 pending, and 8 per peer. These are in [networking.md](networking.md#relays).
+Each peer is limited to `--max-circuits-per-peer` relayed connections at once (default 4). Each peer may hold four reservations, and reservations last an hour. Requests are rate limited per peer and per IP address. Every node caps incoming connections at 256 established and 64 pending, and 8 per peer. These are in [networking.md](networking.md#relays).
 
 A relay cannot read the content of the connections it carries. It can see which peers connect to which, and how much they send.
 

@@ -276,7 +276,7 @@ Options:
       --workloads <WORKLOADS>
           Comma-separated: blender, python, batch, container, inference
       --sandbox <SANDBOX>
-          auto, bwrap, docker or podman
+          auto, bwrap, docker, podman or vm
       --allow-image <ALLOW_IMAGE>
           Container images clients may run (repeatable)
       --python-image <PYTHON_IMAGE>

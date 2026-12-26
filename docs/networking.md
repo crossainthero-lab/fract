@@ -17,7 +17,8 @@ Signed messages carry a domain tag, so a signature made for one kind of message 
 - **TCP, Noise and Yamux.** TCP with `nodelay` set, encrypted with Noise and multiplexed with Yamux.
 - **QUIC.** UDP, with `/quic-v1` addresses.
 - **DNS names.** `dns4`, `dns6` and `dns` addresses are resolved.
-- **Relay circuits.** Described under NAT below.
+- **Relay circuits.** Described under Relays below.
+- **Other libp2p nodes.** Peers with RSA identities are accepted, so a public libp2p node that offers circuit relay, such as an IPFS bootstrap node, can be used as a relay. Such a node does not take part in FRACT's DHT, and usually cuts a relayed connection after a small amount of data.
 - **IPv4 and IPv6.** The default listen addresses cover both. An IPv6 listener that fails is logged and skipped (`crates/fract-net/src/lib.rs:349`). An IPv4 failure stops the node.
 
 Default listen ports are 4600 for `fract node run` and `fract relay start`, and 4610 for a host (`crates/fract-cli/src/netcmd.rs:53`, `crates/fract-host/src/config.rs:198`). A client listens on random ports. Idle connections are kept for 60 seconds, so a relayed peer can be hole punched.
@@ -77,21 +78,37 @@ A gossip message is accepted if it parses and passes `check_ad`. It is then stor
 
 ## Peer exchange
 
-When a node identifies a server (a node that serves the DHT), it asks for that server's peers, if its address book holds fewer than 200 entries. The reply carries up to 32 addresses. These come from up to three listen addresses of each known server, and from the addresses the node has seen work. The receiver notes them in its address book. It does not dial them.
+When a node identifies a server (a node that serves the DHT), it asks for that server's peers, if its address book holds fewer than 200 entries. The reply carries up to 32 addresses. These come from up to three listen addresses of each known server, and from the server's own address book, limited to addresses that have worked. The receiver notes them in its address book. It does not dial them.
 
 ## Address book
 
 Each role keeps its addresses in `peers.json` under its own directory. For a relay or node, this is `~/.fract/node/peers.json`.
 
-- It holds at most 500 entries. Each entry records when a connection last worked and how many failures it has had in a row.
-- Each peer may have at most four addresses from hearsay. The limit does not apply to addresses that have worked.
-- The book is saved about every 30 seconds and on shutdown.
+- It holds at most 500 addresses. Each entry records when a connection last worked, how many failures it has had in a row, and when it may next be tried.
+- Each peer may have at most four addresses. A working address takes the place of the peer's least recently seen one when the peer is already at four.
+- The book is saved about every 30 seconds and on shutdown, so the backoff times survive a restart.
 
 **Backoff.** After each failure the address waits 5 × 2^failures seconds, capped at 1800 seconds. A successful connection clears the count. An address is dropped after more than 30 failures in a row.
 
-**Reconnecting.** While a node has fewer than two connected peers, it tries up to eight addresses from the book every five seconds, those due by backoff first (`crates/fract-net/src/lib.rs:614`).
+**Reconnecting.** While a node has fewer than two connected peers, it tries up to eight addresses from the book every five seconds. Only addresses whose backoff has passed are tried, most recently good first (`crates/fract-net/src/lib.rs`, `reconnect`).
 
-**Bootstrap independence.** Configured bootstrap addresses are noted in the book and dialled on start, along with any remembered addresses. Once a node has remembered peers, it no longer needs a bootstrap node to start.
+**Bootstrap independence.** Configured bootstrap addresses are noted in the book and dialled on start, along with up to 16 remembered addresses that are due. Once a node has remembered peers, it no longer needs a bootstrap node to start.
+
+## Dialling
+
+A node dials each peer once per attempt, with all of that peer's known addresses together. It does not dial the same peer again while a dial is in progress.
+
+Addresses from the address book, bootstrap configuration and peer exchange are dialled but are not added to the Kademlia routing table. Identify adds the listen addresses of a server, and mDNS adds the addresses it finds, to the routing table. Addresses learned from advertisements are kept with the swarm's peer addresses, not in the routing table.
+
+## Discovery
+
+`discover` collects current advertisements in three steps:
+
+1. It waits, up to its time limit, until the node has a connection, then asks the DHT for the hosts that provide.
+2. Provider results are streamed as they arrive. If the DHT query times out, the hosts found so far are kept. While none has been found and time remains, the question is asked again, since the first peer to connect may not be part of FRACT's DHT.
+3. Up to 200 providers are asked, 32 at a time, for their advertisement. A host is asked directly first. If it does not answer, its advertisement is read from the DHT, and up to 12 addresses from that record are added to the peer's addresses. An advertisement is used only if it is signed by the provider that returned it.
+
+Advertisements that pass are stored in the node's cache.
 
 **Partition recovery.** A node cut off from everyone uses the reconnect loop above. The DHT bootstraps again every 30 seconds. The node republishes its advertisement on the same 30 second cycle.
 
@@ -105,13 +122,13 @@ AutoNAT asks peers it has identified whether they can dial it back. The first ch
 
 **Configured relays.** Each address in `relays` gets a reservation once its peer identifies. Configured relays are kept connected every 30 seconds.
 
-**Automatic selection.** A node behind NAT, with auto-relay on and no relays configured, picks relays itself. It takes up to two connected peers from its address book, excluding relayed addresses. It runs this when AutoNAT says private, when a reservation closes, when a relay-capable peer identifies, and every 30 seconds. A pending reservation counts towards the two.
+**Automatic selection.** A node behind NAT, with auto-relay on and no relays configured, picks relays itself. It takes up to two relays from the addresses in its address book that have worked, whose peer offers relay hops, and that are not already in use. A pending reservation counts towards the two. It looks when AutoNAT says private, when a peer offering relay hops identifies, and every 30 seconds. A reservation that closes is replaced at the next of those checks.
 
 **Hole punching.** Once a relayed connection exists, DCUtR tries to upgrade it to a direct connection. The number of successes and failures is reported in `fract network status`. There is no setting for it.
 
 **Relay fallback.** If hole punching fails, traffic stays on the relay. This is usual when both ends are behind a symmetric NAT. The connection is then listed as relayed.
 
-**Relay limits.** A relay enforces the limits below. The first four can be set by the operator (see [relays.md](relays.md)). The per-peer circuit limit has no command-line flag. The rest are libp2p defaults that FRACT does not change.
+**Relay limits.** A relay enforces the limits below. The first five can be set by the operator with `fract relay start` (see [relays.md](relays.md)). The rest are libp2p defaults that FRACT does not change.
 
 | Limit | Default | Bounds |
 | --- | --- | --- |
@@ -119,10 +136,11 @@ AutoNAT asks peers it has identified whether they can dial it back. The first ch
 | `max_circuits` | 32 | Relayed connections carried at once, in total |
 | `max_circuit_secs` | 3600 | Lifetime of one relayed connection |
 | `max_circuit_mb` | 64 | Data moved on one relayed connection, in MiB |
-| `max_circuits_per_peer` | 4 | Relayed connections carried at once, for each peer |
+| `max_circuits_per_peer` | 4 | Relayed connections carried at once, for each peer (`--max-circuits-per-peer`) |
 | reservation length | 1 hour | How long a reservation lasts (libp2p default) |
 | reservations per peer | 4 | Reservations one peer may hold (libp2p default) |
-| rate limits | 30 per peer per 2 minutes, 60 per IP per minute | Reservation and circuit requests (libp2p defaults) |
+| circuit rate | per peer: 120 at once, then one every 2 s; per IP: 240, then one a second | Relayed connections requested |
+| reservation rate | libp2p defaults: per peer 30, then one every 2 minutes; per IP 60, then one a minute | Reservation requests |
 
 Every node, relay or not, applies these connection limits: 64 pending incoming connections, 256 established incoming, and 8 per peer.
 
@@ -148,7 +166,7 @@ A transfer uses its own stream, `/fract/files/1`, and carries one file per strea
 - **Upload (`Put`).** The client names the job, the path and the size. The host checks the file belongs to the job's agreement and that the size matches. It replies with how many bytes it already holds, and the client sends only the rest. The host stores the bytes in a partial file. It moves the file into the job only after the SHA-256 matches the agreed hash.
 - **Download (`Get`).** The client names the job, the path and the byte offset it already has. The host replies with the full size and sends the bytes from the offset. The client verifies the SHA-256 of the whole file against the job record. Only then does it replace any existing file.
 - **Resumption.** A partial file is kept when a stream fails, so the next attempt continues from it. A partial file that is larger than the expected size is discarded. A file that fails its hash check is deleted.
-- **Stalls.** A transfer with no progress for 60 seconds is abandoned. The host waits up to 10 seconds for a header.
+- **Stalls.** A transfer with no progress for 60 seconds is abandoned. The same limit applies to waiting for a header.
 - **Paths.** Paths must be relative, use forward slashes, and contain no `..`, empty or `.` segments, backslashes or control characters.
 
 ## Limitations

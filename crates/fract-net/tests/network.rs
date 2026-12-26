@@ -225,6 +225,33 @@ async fn a_relay_enforces_its_byte_limit() {
     assert!(got < 3 * 1024 * 1024, "the limit was not applied: {got}");
 }
 
+/// Every command a client runs opens new circuits, so a relay has to take many
+/// from one peer in a short while.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_serves_one_client_over_and_over() {
+    let limits = fract_net::RelayLimits::default();
+    let (relay, _) = node(NetConfig { listen: listen(), relay_server: Some(limits), ..Default::default() }).await;
+    let r = relay.wait_listening().await.unwrap().into_iter().find(|a| a.to_string().contains("/tcp/")).unwrap();
+    let (host, _) = node(NetConfig { bootstrap: vec![r.clone()], relays: vec![r], ..Default::default() }).await;
+    let mut circuit = None;
+    for _ in 0..100 {
+        circuit = host.listen_addrs().into_iter().find(|a| a.iter().any(|p| p == Protocol::P2pCircuit));
+        if circuit.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let circuit = circuit.expect("no relay reservation");
+    // The same key each time, as a client's repeated commands have.
+    let key = Keypair::generate_ed25519();
+    for attempt in 0..40 {
+        let (client, _inbound) = Node::start(key.clone(), NetConfig::default()).await.unwrap();
+        client.dial(circuit.clone()).await.unwrap();
+        assert!(reaches(&client, &host).await, "refused on attempt {attempt}");
+        client.shutdown().await;
+    }
+}
+
 #[tokio::test]
 async fn forged_and_stale_advertisements_are_rejected() {
     let real = Keypair::generate_ed25519();

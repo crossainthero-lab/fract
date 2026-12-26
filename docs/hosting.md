@@ -14,6 +14,26 @@ fract host configure
 
 A currency is offered only if a wallet with an address is connected for it.
 
+## Security profile
+
+A profile sets how far a job is kept from the rest of the machine. There are three, weakest first:
+
+- **`trusted`**: only clients on the allow list are served, and jobs may get network access, which reaches your local network. Use it for code from people you know. It requires `public = false`.
+- **`restricted`** (the default): jobs run unprivileged, without network, in a bubblewrap sandbox or a rootless container, with limits. They share the host's kernel.
+- **`isolated`**: each job runs in its own QEMU virtual machine with no network device. It needs KVM, QEMU, e2fsprogs and the guest images, and offers no GPU.
+
+A profile is a minimum. If this machine cannot meet the chosen one, the host refuses to start, and takes no work. It does not fall back to a weaker sandbox. `fract host security status` says what the profile promises and what this machine lacks:
+
+```sh
+fract host security status
+fract host security configure --profile restricted
+fract host security configure --profile isolated     # also builds the guest images
+```
+
+`configure` takes `--profile`, `--public-gpu`, `--memory-reserve`, and for `isolated`, `--image` (repeatable) and `--engine podman` or `--engine docker` for building the images. `fract host configure` takes the same `--security` and `--public-gpu` settings.
+
+No profile has been independently audited. Do not run a host that accepts strangers as if the software were secure in production.
+
 ## GPUs
 
 ```sh
@@ -26,6 +46,10 @@ fract host gpu 0 max-job-duration 6h
 ```
 
 Each GPU has its own price, currencies and limits. Changes apply to a running host. GPUs are rented whole.
+
+Under `restricted`, a GPU is offered only to clients on the allow list, unless you set `public_gpu` (`--public-gpu true`). A GPU job talks to the NVIDIA kernel driver directly, and a flaw in that driver can hand the job the machine. Leave it off on a host that accepts strangers. Under `restricted` with no allow list and `public_gpu` off, the host advertises no GPUs at all.
+
+On a machine whose GPU shares system memory, such as the DGX Spark, the host budgets from system RAM. It keeps 16 GiB free by default, which `--memory-reserve` changes (`fract host security configure --memory-reserve <size>`). Jobs that would leave less than that free are refused, and so are jobs while more than 85% of swap is in use.
 
 GPU jobs and CPU-only jobs are priced separately. A host sells time without a GPU only when `--cpu-hourly` is set.
 
@@ -61,14 +85,13 @@ A render that was sold a GPU and cannot use it fails and costs the client nothin
 
 A client identity costs nothing to create, so limits on identities do not stop a determined person. For a host that must not be abused, use `--public false`.
 
-## Sandbox
-
-`--sandbox auto` picks bubblewrap, then Docker, then Podman.
+`--sandbox auto` (the default) tries bubblewrap first, then Podman, then Docker. Under `restricted`, Podman and Docker are used only if they run rootless, and bubblewrap only if systemd user scopes are available for its limits. Under `trusted`, a root container runtime is accepted.
 
 - **bubblewrap**: no network, no access to your home directory, a seccomp filter, and CPU, memory and process limits through systemd user scopes. Jobs use the programs installed on your machine.
-- **Docker or Podman**: jobs run in images you name with `--python-image`, `--batch-image`, `--blender-image` and `--allow-image`. Images are never pulled for a client. CI runs CPU jobs through Docker. GPU jobs have been tested with rootless Podman.
+- **Rootless Docker or Podman**: jobs run in images you name with `--python-image`, `--batch-image`, `--blender-image` and `--allow-image`. Images are never pulled for a client. A container runs as an ordinary user, with no network under `restricted`.
+- **Virtual machine**: under `isolated`, see the security profile above.
 
-For GPUs in containers, install the NVIDIA Container Toolkit and, for Podman, generate its device list (`nvidia-ctk cdi generate --output=/var/run/cdi/nvidia.yaml`; recent packages do this themselves). The host tries the GPU in a container when it starts and refuses GPU jobs if that fails.
+For GPUs in containers, install the NVIDIA Container Toolkit and generate the CDI device list (`nvidia-ctk cdi generate --output=/var/run/cdi/nvidia.yaml`; recent packages do this themselves). The host tries the GPU in a container when it starts and refuses GPU jobs if that fails.
 
 Read [SECURITY.md](../SECURITY.md) before accepting strangers' code.
 

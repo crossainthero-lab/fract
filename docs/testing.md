@@ -8,6 +8,30 @@ As of 26 December 2026, on Linux x86_64 (i9-11900F, 32 GB, RTX 4060 Ti) unless s
 
 CI runs less than this. It has no Bitcoin, Litecoin, Solana or Monero binaries, so for payments it tests only the mock chain, ETH and an ERC-20 token, it skips the Blender and inference scenarios, and it has no GPU. The other chains, those scenarios and everything on the GPU were run by hand.
 
+## Test programs
+
+Run these from the repository root. Each starts its own hosts, clients and mock chain in a scratch directory, and stops them at the end. All use mock money. `--bin` selects the `fract` binary. The defaults are `target/debug/fract`, except `internet_test.py` and `e2e_gpu.py`, which default to `target/release/fract`. CI runs `e2e.py`, `e2e_container.py`, `natlab.py`, `adversarial.py` (bwrap, podman and vm) and `e2e_chains.py` (ETH and USDC only).
+
+| Script | Usage | What it does |
+|---|---|---|
+| `scripts/e2e.py` | `[--only NAME] [--keep] [--ollama-url URL] [--model NAME]` | Scenarios on simulated GPUs. `--only` matches a substring of the scenario name. `--keep` keeps the scratch directory. The inference scenario needs `--ollama-url`. |
+| `scripts/e2e_container.py` | `[--engine docker\|podman]` | Paid jobs through a container runtime. FRACT never pulls images, so pull `alpine:3.22` and `python:3.13-alpine` first. A rootless runtime is tested as a public `restricted` host. A root runtime is accepted only under `trusted`, so there the host is private. |
+| `scripts/e2e_gpu.py` | `[--sandbox bwrap\|podman] [--blender-path PATH] [--ollama-url URL] [--model NAME] [--only a,b] [--report FILE]` | Paid jobs on a real NVIDIA GPU. Each job must appear on the card as its own process. `--report` writes the measurements as JSON. Remote client: `--client-ssh "ssh HOST" --client-bin PATH --listen-ip ADDRESS`. |
+| `scripts/adversarial.py` | `--backend bwrap\|podman\|vm [--only a,b]` | Hostile jobs against a throwaway host on this machine. `podman` needs rootless Podman and `python:3.13-alpine`. `vm` needs KVM, QEMU, Podman or Docker, and the same image. Passing shows that these attacks fail, not that no attack works. |
+| `scripts/natlab.py` | `[--only a,b]` | A small internet in network namespaces: two public relays, and a host and a client, each behind its own NAT router. "cone" and "symmetric" NAT are modelled. Needs Linux, iproute2, iptables, bubblewrap, systemd user scopes, and rootless Podman or unprivileged user namespaces. It is a model, not evidence about any real router. |
+| `scripts/internet_test.py` | `id`, `host-start --client ID`, `host-wait`, `client --net FILE` | Two machines on separate networks, neither opening a port. The host is a temporary CI runner, and the client is yours. `--bore` names the `bore` binary, `--public-relay` names an independent relay (empty for none), and `--report` names the output. Addresses are never printed. |
+
+The internet test runs from `.github/workflows/internet-test.yml`. It starts only from the Actions tab, with the client id as input, or on a push to the `internet-test` branch. The run is temporary: the first relay stops after `FRACT_FIRST_RELAY_SECS` (default 600), and the host after `FRACT_HOST_SECS` (default 1080). For a run, the client first runs `internet_test.py id`, then `client --net net.json` with the file the runner produced.
+
+### Checking a host's GPU
+
+`fract verify` buys one short job from a host and compares the GPU it runs with the advertisement. It spends money, so it asks before paying unless `--yes` is given. Use `--quote-only` to see the price first. Run it after changing a host's GPU settings, and before offering the host to strangers. The main options are `--provider` (the host's name, or the end of its id), `--peer` (a host address to dial directly), `--max-duration` (default 1h, which also caps the charge), `--alloc-mib` (GPU memory the probe takes, default 1024) and `--budget`.
+
+```sh
+fract verify --provider my-rig --quote-only
+fract verify --provider my-rig --yes
+```
+
 ## End to end (`scripts/e2e.py`)
 
 A bootstrap node, a mock chain, several hosts and clients as separate processes. 21 scenarios passed.
