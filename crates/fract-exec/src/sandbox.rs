@@ -336,7 +336,7 @@ fn denied_syscalls() -> Vec<i64> {
         libc::SYS_move_mount,
         libc::SYS_open_tree,
         libc::SYS_mount_setattr,
-        libc::SYS_kexec_file_load,
+        SYS_KEXEC_FILE_LOAD,
         libc::SYS_pidfd_getfd,
         libc::SYS_kcmp,
     ]
@@ -355,6 +355,12 @@ const DENIED_FAMILIES: &[i32] = &[
     41, // AF_KCM
     libc::AF_XDP,
 ];
+
+// The libc crate has no constant for this one on every target we build.
+#[cfg(target_arch = "x86_64")]
+const SYS_KEXEC_FILE_LOAD: libc::c_long = 320;
+#[cfg(not(target_arch = "x86_64"))]
+const SYS_KEXEC_FILE_LOAD: libc::c_long = 294;
 
 /// The filter as a memory file bwrap can read through an inherited descriptor.
 fn seccomp_fd() -> Result<OwnedFd> {
